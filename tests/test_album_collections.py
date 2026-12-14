@@ -24,6 +24,7 @@ class CollectionTests(unittest.TestCase):
             with closing(connect(path)) as db:
                 for i in range(3):
                     (settings.originals / f"sample{i}.jpg").write_bytes(b"jpeg")
+                    (settings.originals / f"sample{i}.raf").write_bytes(b"raw")
                 scan_library(db, settings)
                 rebuild_captures(db)
                 ids = [create_album(db, name, "日常")["id"] for name in ("a", "b", "c")]
@@ -50,11 +51,15 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(client.post(url, json={**body, "name": "other"}).status_code, 409)
                 self.assertEqual(len(query_library_filters(path)["collections"]), 1)
                 for folded in (False, True):
+                    trace = []
                     pages = [query_library_captures(
-                        path, 1, offset, collection_id=group, collapse_groups=folded
+                        path, 1, offset, collection_id=group, collapse_groups=folded,
+                        trace=trace.append,
                     ) for offset in (0, 1)]
                     self.assertEqual({p["items"][0]["album_id"] for p in pages}, set(ids[:2]))
                     self.assertEqual(pages[0]["count"], 2)
+                    self.assertEqual([p["items"][0]["size_bytes"] for p in pages], [7, 7])
+                    self.assertTrue(any("CROSS JOIN files member_file" in sql for sql in trace))
                 with self.assertRaises(ValueError):
                     query_library_captures(path, 10, 0, album_id=ids[0], collection_id=group)
                 invalid = {"name": "changed", "revision": 1, "album_ids": [ids[2], 99999]}

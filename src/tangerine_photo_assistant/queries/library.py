@@ -189,7 +189,9 @@ def query_library_captures(
                    COALESCE((
                        SELECT SUM(member_file.size_bytes)
                        FROM capture_files member_cf
-                       JOIN files member_file ON member_file.id=member_cf.file_id
+                       -- Start with this capture's few files. SQLite can otherwise
+                       -- scan every present file once per photo on a fresh library.
+                       CROSS JOIN files member_file ON member_file.id=member_cf.file_id
                        WHERE member_cf.capture_id=c.id AND member_file.present=1
                    ), 0) AS size_bytes,
                    MAX(sg.id) AS similarity_group_id,
