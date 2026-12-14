@@ -116,6 +116,52 @@ def create_album(
     return {"id": int(cursor.lastrowid), "name": name, "category": category}
 
 
+def save_collection(
+    connection: sqlite3.Connection, name: str, album_ids: Sequence[int],
+    collection_id: int | None = None, revision: int | None = None,
+) -> dict[str, int]:
+    name = name.strip()
+    if not name or len(name) > 100:
+        raise AlbumError("相册集名称必须为 1 到 100 个字符")
+    if len(set(album_ids)) != len(album_ids):
+        raise AlbumError("相册不能重复加入")
+    try:
+        with _album_transaction(connection):
+            if collection_id is None:
+                cursor = connection.execute("INSERT INTO album_collections(name) VALUES (?)", (name,))
+                collection_id = int(cursor.lastrowid)
+            else:
+                cursor = connection.execute(
+                    """UPDATE album_collections SET name=?, revision=revision+1
+                       WHERE id=? AND revision=?""", (name, collection_id, revision),
+                )
+                if not cursor.rowcount:
+                    raise AlbumConflictError("相册集已更改或解散，请刷新后重试")
+                connection.execute(
+                    "DELETE FROM album_collection_members WHERE collection_id=?", (collection_id,)
+                )
+            for album_id in album_ids:
+                cursor = connection.execute(
+                    """INSERT INTO album_collection_members(event_id, collection_id)
+                       SELECT id, ? FROM events WHERE id=? AND status='confirmed'""",
+                    (collection_id, album_id),
+                )
+                if not cursor.rowcount:
+                    raise AlbumError("请先确认相册仍然存在且已确认")
+    except sqlite3.IntegrityError as exc:
+        raise AlbumConflictError("相册集名称重复，或相册已加入其他相册集") from exc
+    return {"id": collection_id, "revision": (revision or 0) + 1}
+
+
+def dissolve_collection(connection: sqlite3.Connection, collection_id: int, revision: int) -> None:
+    with _album_transaction(connection):
+        cursor = connection.execute(
+            "DELETE FROM album_collections WHERE id=? AND revision=?", (collection_id, revision)
+        )
+        if not cursor.rowcount:
+            raise AlbumConflictError("相册集已更改或解散，请刷新后重试")
+
+
 def create_album_type(connection: sqlite3.Connection, name: str) -> dict[str, int | str]:
     name = name.strip()
     if not name:

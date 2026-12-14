@@ -60,7 +60,8 @@ export function readNavigationState(hash = window.location.hash): NavigationStat
   const requestedPageSize = positiveInteger(parameters.get("limit"));
   const pageSize = requestedPageSize && pageSizes.has(requestedPageSize) ? requestedPageSize : 40;
   const albumValue = parameters.get("album");
-  const albumId = albumValue === "__unassigned__" || positiveInteger(albumValue) ? albumValue ?? "" : "";
+  const isCollection = albumValue?.startsWith("set:") && positiveInteger(albumValue.slice(4));
+  const albumId = albumValue === "__unassigned__" || isCollection || positiveInteger(albumValue) ? albumValue ?? "" : "";
   const dateFrom = text(parameters, "from");
   const dateTo = text(parameters, "to");
   const section = parameters.get("section") === "albums" ? "albums" : "photos";

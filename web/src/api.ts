@@ -55,6 +55,7 @@ export function libraryCapturesUrl(query: LibraryQuery, offset: number) {
     limit: String(query.pageSize), offset: String(offset), sort: query.sort,
   });
   if (query.albumId === "__unassigned__") parameters.set("unassigned", "true");
+  else if (query.albumId.startsWith("set:")) parameters.set("collection_id", query.albumId.slice(4));
   else if (query.albumId) parameters.set("album_id", query.albumId);
   const filters: Array<[string, string]> = [
     ["category", query.category], ["camera_model", query.camera],

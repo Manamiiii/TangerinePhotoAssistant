@@ -14,7 +14,9 @@ from .albums import (
     AlbumError,
     AlbumNotFoundError,
     assign_captures_to_album,
+    dissolve_collection,
     rename_album_type,
+    save_collection,
 )
 from .albums import (
     create_album as create_album_record,
@@ -53,6 +55,15 @@ class EventUpdateRequest(BaseModel):
 class AlbumCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=180)
     category: str = Field(min_length=1, max_length=40)
+
+
+class CollectionCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    album_ids: list[int] = Field(max_length=10000)
+
+
+class CollectionUpdateRequest(CollectionCreateRequest):
+    revision: int = Field(ge=1)
 
 
 class AlbumTypeCreateRequest(BaseModel):
@@ -102,6 +113,34 @@ def create_album_router(
     ) -> dict[str, Any]:
         settings = get_settings()
         return query_album_listing(settings, limit, offset)
+
+    @router.post("/api/album-collections", status_code=201)
+    def new_collection(request: CollectionCreateRequest) -> dict[str, int]:
+        return write_collection(request)
+
+    @router.put("/api/album-collections/{collection_id}")
+    def edit_collection(collection_id: int, request: CollectionUpdateRequest) -> dict[str, int]:
+        return write_collection(request, collection_id, request.revision)
+
+    def write_collection(
+        request: CollectionCreateRequest, collection_id: int | None = None, revision: int | None = None,
+    ) -> dict[str, int]:
+        with closing(connect(get_settings().database_path)) as db:
+            try:
+                return save_collection(db, request.name, request.album_ids, collection_id, revision)
+            except AlbumConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except AlbumError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.delete("/api/album-collections/{collection_id}")
+    def remove_collection(collection_id: int, revision: int = Query(ge=1)) -> dict[str, int]:
+        with closing(connect(get_settings().database_path)) as db:
+            try:
+                dissolve_collection(db, collection_id, revision)
+            except AlbumConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"id": collection_id}
 
     @router.post("/api/structure/rebuild")
     def rebuild_event_structure() -> dict[str, int]:

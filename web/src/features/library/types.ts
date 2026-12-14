@@ -29,8 +29,10 @@ export type LibraryCapture = {
   thumbnail_url: string;
 };
 export type LibraryCapturesResponse = { count: number; limit: number; offset: number; collapsed: boolean; items: LibraryCapture[] };
+export type AlbumCollection = { id: number; name: string; revision: number };
 export type LibraryFilters = {
-  albums: Array<{ id: number; name: string; category: string; capture_count: number; status: string }>;
+  collections?: AlbumCollection[];
+  albums: Array<{ id: number; name: string; category: string; capture_count: number; status: string; collection_id?: number | null }>;
   album_types: Array<{ name: string; built_in: number }>;
   cameras: string[];
   lenses: string[];

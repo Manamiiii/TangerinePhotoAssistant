@@ -1,4 +1,5 @@
 import { AlbumFiles } from "../imports/AlbumFiles";
+import { AlbumCollections } from "./AlbumCollections";
 import { AlbumArchive } from "./AlbumArchive";
 import { GroupComparison } from "../similarity/GroupComparison";
 import { SelectionReview } from "./SelectionReview";
@@ -33,7 +34,9 @@ function ratingStars(rating: number | null) {
   return rating ? "★".repeat(rating) : "—";
 }
 
-export function AlbumsView({ albums, filters, equipment, updateAlbum, createAlbum, createAlbumType, renameAlbumType, deleteAlbumType, openAlbum, changePage, changePageSize }: {
+export function AlbumsView({ albums, filters, equipment, updateAlbum, createAlbum, createAlbumType, renameAlbumType, deleteAlbumType, openAlbum, changePage, changePageSize, openCollection, refresh }: {
+  openCollection: (id: number) => void;
+  refresh: () => void;
   albums: EventsResponse | null;
   filters: LibraryFilters | null;
   equipment: EquipmentCatalog | null;
@@ -91,6 +94,7 @@ export function AlbumsView({ albums, filters, equipment, updateAlbum, createAlbu
   };
   return (
     <>
+      <AlbumCollections filters={filters} openAlbum={openAlbum} openCollection={openCollection} refresh={refresh} />
       <section className="panel event-panel album-panel">
         <div className="panel-heading"><div><h3>全部相册</h3><span className="batch-count">{numberFormat.format(albums?.count ?? 0)} 个 · 按最近拍摄时间排列</span></div><button className="toolbar-button primary" onClick={() => openAlbumEditor("new")}>新建相册</button></div>
         {albums && <Pagination count={albums.count} limit={albums.limit} offset={albums.offset} onChange={changePage} onLimitChange={changePageSize} />}
@@ -505,26 +509,19 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
 }) {
   const section = requestedSection;
   const setSection = changeSection;
-  const [activeAlbumId, setActiveAlbumId] = useState<number | null>(null);
+  const collectionId = query.albumId.startsWith("set:") ? Number(query.albumId.slice(4)) : null;
+  const activeAlbumId = Number(query.albumId) || null;
+  const collection = filters?.collections?.find((item) => item.id === collectionId);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [targetAlbum, setTargetAlbum] = useState("");
   const [newAlbumName, setNewAlbumName] = useState("");
   const [newAlbumCategory, setNewAlbumCategory] = useState("");
   const [photoInbox, setPhotoInbox] = useState<PhotoInboxStatus | null>(null);
   const activeAlbum = filters?.albums.find((album) => album.id === activeAlbumId) ?? null;
-  useEffect(() => {
-    if (query.albumId && query.albumId !== "__unassigned__") {
-      setActiveAlbumId(Number(query.albumId));
-    } else {
-      setActiveAlbumId(null);
-    }
-  }, [query.albumId]);
   const showAlbum = (albumId: number) => {
-    setActiveAlbumId(albumId);
     updateQuery({ albumId: String(albumId), category: "", collapseGroups: true });
   };
   const leaveAlbum = () => {
-    setActiveAlbumId(null);
     setSection("albums");
     updateQuery({ albumId: "", category: "", collapseGroups: false });
   };
@@ -551,15 +548,21 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
   }, [task?.status, task?.result?.album_id]);
   return (
     <>
-      {!activeAlbumId && <div className="library-navigation workspace-view-nav"><CollectionScopeTabs scope={section === "photos" ? "all" : "albums"} setScope={(scope) => setSection(scope === "all" ? "photos" : "albums")} /><div className="library-maintenance"><button className="toolbar-button primary" onClick={openImport}>导入新照片</button><span>上次更新 {formatDate(overview?.latest_scan?.finished_at)}</span><button className="toolbar-button" onClick={openUpdate} disabled={task?.status === "running"}>{task?.status === "running" ? "正在更新" : "更新已有文件索引"}</button></div></div>}
+      {!activeAlbumId && !collectionId && <div className="library-navigation workspace-view-nav"><CollectionScopeTabs scope={section === "photos" ? "all" : "albums"} setScope={(scope) => setSection(scope === "all" ? "photos" : "albums")} /><div className="library-maintenance"><button className="toolbar-button primary" onClick={openImport}>导入新照片</button><span>上次更新 {formatDate(overview?.latest_scan?.finished_at)}</span><button className="toolbar-button" onClick={openUpdate} disabled={task?.status === "running"}>{task?.status === "running" ? "正在更新" : "更新已有文件索引"}</button></div></div>}
       <TaskCard task={isLibraryTask(task) ? task : null} cancel={task?.stage === "album-archive" ? undefined : cancelTask} />
-      {activeAlbumId ? <>
-        <AlbumWorkspaceHeader name={activeAlbum?.name ?? "相册照片"} category={activeAlbum?.category ?? "相册"} summary={`${numberFormat.format(activeAlbum?.capture_count ?? library?.count ?? 0)} 张照片`} counts={albumWorkspaceCounts} current="library" back={leaveAlbum} openPhotos={() => undefined} openBursts={() => openAlbumBursts(activeAlbumId)} openQuality={() => openAlbumQuality(activeAlbumId)} />
-        <AlbumArchive key={activeAlbumId} albumId={activeAlbumId} task={task} onStarted={acceptTask} /><AlbumFiles key={`files-${activeAlbumId}`} albumId={activeAlbumId} task={task} />
+      {collectionId && <section className="panel collection-heading">
+        <button className="toolbar-button" onClick={leaveAlbum}>返回相册</button>
+        <h3>{collection?.name ?? (filters ? "相册集已不存在" : "正在读取相册集…")}</h3>
+        {filters?.albums.filter((album) => album.collection_id === collectionId).map((album) =>
+          <button key={album.id} className="toolbar-button" onClick={() => showAlbum(album.id)}>{album.name}</button>)}
+      </section>}
+      {activeAlbumId || collectionId ? <>
+        {activeAlbumId && <><AlbumWorkspaceHeader name={activeAlbum?.name ?? "相册照片"} category={activeAlbum?.category ?? "相册"} summary={`${numberFormat.format(activeAlbum?.capture_count ?? library?.count ?? 0)} 张照片`} counts={albumWorkspaceCounts} current="library" back={leaveAlbum} openPhotos={() => undefined} openBursts={() => openAlbumBursts(activeAlbumId)} openQuality={() => openAlbumQuality(activeAlbumId)} />
+        <AlbumArchive key={activeAlbumId} albumId={activeAlbumId} task={task} onStarted={acceptTask} /><AlbumFiles key={`files-${activeAlbumId}`} albumId={activeAlbumId} task={task} /></>}
         <PhotoLibraryView library={library} pageState={pageState} filters={filters} query={query} updateQuery={updateQuery} openCapture={openCapture} openGroup={openGroup} editGrouping={editGrouping} exportPhotos={exportPhotos} assignToAlbum={assignToAlbum} batchTag={batchTag} batchReview={batchReview} changePage={changePage} changePageSize={changePageSize} albumContext refreshLibrary={refreshLibrary} />
       </> : <>
         {section === "photos" && <PhotoLibraryView library={library} pageState={pageState} filters={filters} query={query} updateQuery={updateQuery} openCapture={openCapture} openGroup={openGroup} editGrouping={editGrouping} exportPhotos={exportPhotos} assignToAlbum={assignToAlbum} batchTag={batchTag} batchReview={batchReview} changePage={changePage} changePageSize={changePageSize} refreshLibrary={refreshLibrary} />}
-        {section === "albums" && <AlbumsView albums={albums} filters={filters} equipment={equipment} updateAlbum={updateAlbum} createAlbum={createAlbum} createAlbumType={createAlbumType} renameAlbumType={renameAlbumType} deleteAlbumType={deleteAlbumType} openAlbum={showAlbum} changePage={changeAlbumPage} changePageSize={changeAlbumPageSize} />}
+        {section === "albums" && <AlbumsView refresh={refreshLibrary} openCollection={(id) => updateQuery({ albumId: `set:${id}`, category: "", collapseGroups: true })} albums={albums} filters={filters} equipment={equipment} updateAlbum={updateAlbum} createAlbum={createAlbum} createAlbumType={createAlbumType} renameAlbumType={renameAlbumType} deleteAlbumType={deleteAlbumType} openAlbum={showAlbum} changePage={changeAlbumPage} changePageSize={changeAlbumPageSize} />}
       </>}
       {updateOpen && <ModalShell title="更新图库" close={() => setUpdateOpen(false)}><form className="editor-form" onSubmit={(event) => { event.preventDefault(); void runUpdate(); }}>
         <div className="photo-inbox-card"><span>先把相机中的新照片复制到</span><strong>{photoInbox?.path ?? "正在读取目录…"}</strong><div><button type="button" className="toolbar-button" disabled={!photoInbox?.can_open} onClick={() => void getJson("/api/system/photo-inbox/open", { method: "POST" })}>在资源管理器中打开</button><button type="button" className="toolbar-button" disabled={!photoInbox?.path} onClick={() => photoInbox?.path && void navigator.clipboard.writeText(photoInbox.path)}>复制路径</button></div>{photoInbox && !photoInbox.exists && <small>目录尚不存在，请先在活动图库中创建“待整理”文件夹。</small>}</div>

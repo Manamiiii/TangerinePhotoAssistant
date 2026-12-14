@@ -15,6 +15,7 @@ def query_library_captures(
     offset: int,
     *,
     album_id: int | None = None,
+    collection_id: int | None = None,
     unassigned_only: bool = False,
     category: str | None = None,
     camera_model: str | None = None,
@@ -45,7 +46,13 @@ def query_library_captures(
             "cf.file_id = (SELECT MIN(cf2.file_id) FROM capture_files cf2 JOIN files f2 ON f2.id = cf2.file_id WHERE cf2.capture_id = c.id AND cf2.role = 'jpeg' AND f2.present = 1)",
         ]
         parameters: list[Any] = []
-        if album_id is not None:
+        if collection_id is not None:
+            if album_id is not None or unassigned_only:
+                raise ValueError("相册集不能与单个相册或未归入相册同时筛选")
+            conditions.append("""e.status != 'archived' AND e.id IN (
+                SELECT event_id FROM album_collection_members WHERE collection_id=?)""")
+            parameters.append(collection_id)
+        elif album_id is not None:
             conditions.append("e.id = ?")
             parameters.append(album_id)
         elif unassigned_only:
@@ -303,9 +310,12 @@ def query_library_captures(
 def query_library_filters(database_path: Path) -> dict[str, Any]:
     connection = connect_readonly(database_path)
     try:
+        # Membership and revision must describe the same edit, even with another window open.
+        connection.execute("BEGIN")
         albums = connection.execute(
-            """SELECT id, proposed_name AS name, category, capture_count, status
-               FROM events WHERE status != 'archived'
+            """SELECT id, proposed_name AS name, category, capture_count, status, collection_id
+               FROM events LEFT JOIN album_collection_members ON event_id=events.id
+               WHERE status != 'archived'
                ORDER BY start_at IS NULL, start_at DESC, proposed_name"""
         ).fetchall()
         types = connection.execute(
@@ -350,6 +360,9 @@ def query_library_filters(database_path: Path) -> dict[str, Any]:
         ).fetchall()
         return {
             "albums": [dict(row) for row in albums],
+            "collections": [dict(row) for row in connection.execute(
+                "SELECT id, name, revision FROM album_collections ORDER BY name COLLATE NOCASE"
+            )],
             "album_types": [dict(row) for row in types],
             "cameras": [row[0] for row in cameras],
             "lenses": [row[0] for row in lenses],

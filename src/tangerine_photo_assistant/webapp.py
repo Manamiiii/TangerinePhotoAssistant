@@ -1427,6 +1427,7 @@ def _query_library_captures(
     offset: int,
     *,
     album_id: int | None = None,
+    collection_id: int | None = None,
     unassigned_only: bool = False,
     category: str | None = None,
     camera_model: str | None = None,
@@ -1452,6 +1453,7 @@ def _query_library_captures(
         limit,
         offset,
         album_id=album_id,
+        collection_id=collection_id,
         unassigned_only=unassigned_only,
         category=category,
         camera_model=camera_model,
@@ -2076,6 +2078,7 @@ def create_app(
         limit: int = Query(default=60, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
         album_id: int | None = Query(default=None, ge=1),
+        collection_id: int | None = Query(default=None, ge=1),
         unassigned: bool = False,
         category: str | None = Query(default=None, max_length=40),
         camera_model: str | None = Query(default=None, max_length=200),
@@ -2099,6 +2102,7 @@ def create_app(
         try:
             return _query_library_captures(
                 settings, limit, offset, album_id=album_id, category=category,
+                collection_id=collection_id,
                 camera_model=camera_model, lens_model=lens_model, rating=rating,
                 selection=selection, quality=quality, date_from=date_from, date_to=date_to,
                 tag_subject=tag_subject, tag_status=tag_status,

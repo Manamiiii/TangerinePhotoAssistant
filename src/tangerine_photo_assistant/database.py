@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 SUPPORTED_SCHEMA_VERSIONS = frozenset(range(1, SCHEMA_VERSION + 1))
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 
@@ -250,6 +250,18 @@ def connect(path: Path) -> sqlite3.Connection:
 
         CREATE INDEX IF NOT EXISTS idx_events_status_start
             ON events(status, start_at);
+
+        CREATE TABLE IF NOT EXISTS album_collections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            revision INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS album_collection_members (
+            event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+            collection_id INTEGER NOT NULL REFERENCES album_collections(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_album_collection_members
+            ON album_collection_members(collection_id);
 
         CREATE TABLE IF NOT EXISTS album_types (
             name TEXT PRIMARY KEY,
