@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import subprocess
 import unittest
@@ -146,6 +147,68 @@ class RawTests(unittest.TestCase):
                 db.commit()
             self.assertEqual(client.get("/api/developed?capture_id=1").json()["count"], 0)
             self.assertEqual(client.get("/api/developed").json()["count"], 2)
+
+    def test_version_catalog_links_receipts_and_keeps_detached_history(self):
+        Image.new("RGB", (24, 32)).save(self.photos / "test.jpg")
+        self.scan()
+        root = self.settings.workspace / "Developed"
+        history = root / "Exports"
+        with (
+            TestClient(create_app(self.config), base_url="http://localhost") as client,
+            patch.object(raw, "_darktable", return_value=png()),
+            patch.object(raw, "_alcedo", return_value=png()),
+        ):
+            session = client.get("/api/session").json()
+            headers = {session["header"]: session["token"]}
+            catalog = "/api/developed"
+            endpoint = "/api/exports/developed"
+            source = client.get("/api/library/captures?development=true").json()["items"][0]
+            create = f"/api/exports/raw-development?capture_id={source['id']}&save_version="
+            a, b = "1"*32, "2"*32
+            self.assertEqual(client.get(catalog + "/summary").json()["total"], 0)
+            self.assertFalse(root.exists())
+            for key, engine in [(a, "darktable"), (b, "alcedo")]:
+                body = self.request.model_dump() | {"output": "full", "engine": engine}
+                self.assertEqual(client.post(create + key, headers=headers, json=body).status_code, 201)
+            counts = client.get(catalog + "/summary").json()["counts"]
+            self.assertEqual(counts, {f"{source['id']}:{source['raw_key']}": 2})
+            items = client.get(catalog + "?search=TEST&engine=alcedo").json()["items"]
+            self.assertEqual([(v["number"], v["total"]) for v in items], [(2, 2)])
+            self.assertTrue(items[0]["linked"] and items[0]["jpeg_present"])
+            self.assertEqual(items[0]["exports"], [])
+            thumb = client.get(f"{catalog}/{a}?preview=true")
+            self.assertEqual(Image.open(BytesIO(thumb.content)).size, (48, 32))
+            body = {"ids": [a], "format": "jpeg"}
+            self.assertEqual(client.post(endpoint, json=body).status_code, 403)
+            invalid = client.post(endpoint, headers=headers, json=body | {"ids": [a, b]})
+            self.assertEqual(invalid.status_code, 422)
+            self.assertFalse(history.exists())
+            jpeg = client.post(endpoint, headers=headers, json=body)
+            self.assertEqual(jpeg.headers["content-type"], "image/jpeg")
+            self.assertEqual(jpeg.content, client.get(f"{catalog}/{a}").content)
+            self.assertEqual(client.get(catalog + "?status=unrecorded").json()["count"], 1)
+            archive = client.post(endpoint, headers=headers, json={"ids": [b, a, b]})
+            first = client.get(catalog + "?status=exported&engine=darktable").json()["items"][0]
+            batch, single = first["exports"]
+            self.assertEqual(batch["count"], 2)
+            self.assertEqual(batch["sha256"], hashlib.sha256(archive.content).hexdigest())
+            self.assertEqual(single["format"], "jpeg")
+            self.assertEqual(client.get(catalog + "?export_id=" + batch["id"]).json()["count"], 2)
+            self.assertEqual(client.get(catalog + "?related=" + a).json()["count"], 2)
+            self.assertEqual(client.get(catalog + "?related=invalid").status_code, 422)
+            self.assertEqual(client.get(catalog + "?offset=20").json()["items"], [])
+            (root / (a + ".jpg")).write_bytes(b"corrupt")
+            self.assertEqual(client.post(endpoint, headers=headers, json=body).status_code, 422)
+            self.assertEqual(len(list(history.glob("*.json"))), 2)
+            (history / ("0" * 32 + ".json")).write_text("bad", encoding="utf-8")
+            self.source.write_bytes(b"changed")
+            self.scan()
+            old = client.get(catalog + "?status=detached").json()
+            self.assertEqual(old["count"], 2)
+            self.assertEqual(old["damaged_exports"], 1)
+            self.assertFalse(old["items"][0]["jpeg_present"])
+            self.assertEqual(old["items"][0]["exports"][0]["id"], batch["id"])
+            self.assertEqual(client.get(catalog + "?status=linked").json()["count"], 0)
 
     def test_filter_by_pair_before_pagination(self):
         for name in ["test.jpg", "other.jpg"]:

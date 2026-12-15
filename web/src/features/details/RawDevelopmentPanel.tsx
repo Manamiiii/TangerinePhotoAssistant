@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Adjustments, initial, Presets, same, type Draft, type Parameters } from "./RawAdjustments";
 import { developRaw, getJson, rawUrl } from "../../api";
+import { SavedJpeg } from "./SavedJpeg";
 import { useUnsavedChanges } from "../../unsavedChanges";
 
 export const names = { darktable: "darktable", alcedo: "Alcedo Studio" };
@@ -8,9 +9,9 @@ export type Engine = keyof typeof names;
 export const engines: Engine[] = ["darktable", "alcedo"];
 export const preferenceKey = "tangerine-development-tool";
 type Output = "preview" | "full";
-type Result = { url: string; output: Output; parameters: Parameters };
+type Result = { versionId?: string; url: string; output: Output; parameters: Parameters };
 export type RawView = { id: number; url: string; label: string; other?: { url: string; label: string } };
-export type Version = { id: string; stem: string; capture_id: number; created_at: string;
+export type Version = { id: string; stem: string; capture_id: number; created_at: string; source_key?: string;
   recipe: Result["parameters"] & { engine: Engine; output: "full" } };
 export function saveRaw(id: number, key: string, draft: Draft, source?: string) {
   return getJson<Version>(rawUrl(id, source) + "&save_version=" + key, {
@@ -22,7 +23,7 @@ type Bench = {
   source?: string; draft?: Draft; blocked: boolean;
   targets: number; queued: boolean; stage: (draft: Draft, single: boolean) => boolean;
   available: Engine[]; tool: Engine | "jpg"; restore: Version | null;
-  saved: () => void; setBusy: (busy: boolean) => void;
+  exported: () => void; saved: () => void; setBusy: (busy: boolean) => void;
   setEditing: (editing: boolean) => void;
 };
 
@@ -59,17 +60,17 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
   useEffect(() => { setOriginal(false); setError(""); }, [engine]);
   const restore = bench?.restore;
   useEffect(() => {
-    if (!restore || restore.capture_id !== id) return;
+    if (!restore || restore.capture_id !== id || (restore.source_key && restore.source_key !== bench?.source)) return;
     const { engine: key, output, ...values } = restore.recipe;
     const parameters = { ...initial[key], ...values };
     const previous = results[key]?.url;
     if (previous && urls.current.delete(previous)) URL.revokeObjectURL(previous);
     setSettings(current => ({ ...current, [key]: parameters }));
     setBaseline(current => ({ ...current, [key]: parameters }));
-    setResults(current => ({ ...current, [key]: { url: "/api/developed/" + restore.id, output, parameters } }));
+    setResults(current => ({ ...current, [key]: { versionId: restore.id, url: "/api/developed/" + restore.id, output, parameters } }));
     setOriginal(false);
     setError("");
-  }, [restore, id]);
+  }, [restore, id, bench?.source]);
 
   useEffect(() => {
     alive.current = true;
@@ -112,10 +113,12 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
     try {
       const body = { engine, output, ...parameters };
       let url: string;
+      let versionId: string | undefined;
       if (save) {
         const key = crypto.randomUUID().replaceAll("-", "");
         const record = await saveRaw(id, key, { engine, parameters }, bench?.source);
         if (!alive.current) return;
+        versionId = record.id;
         url = "/api/developed/" + record.id;
         setBaseline(current => ({ ...current, [engine]: parameters }));
         bench?.saved();
@@ -130,7 +133,7 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
         URL.revokeObjectURL(result.url);
         urls.current.delete(result.url);
       }
-      setResults(current => ({ ...current, [engine]: { url, output, parameters } }));
+      setResults(current => ({ ...current, [engine]: { versionId, url, output, parameters } }));
       setOriginal(false);
     } catch (reason) {
       if (alive.current) setError((reason instanceof Error ? reason.message : "显影失败，请检查软件版本。")
@@ -182,7 +185,10 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
           {stale && <small>参数已更改，当前结果尚未更新。</small>}
           {result && <div className="raw-result">
             <button onClick={() => setOriginal(!original)}>{original ? "查看显影结果" : "查看图库预览"}</button>
-            {result.output === "full" && !stale && <a href={result.url} download={stem + "-" + engine + ".jpg"}>下载 JPEG</a>}
+            {result.output === "full" && !stale && (bench && result.versionId ?
+              <SavedJpeg key={result.versionId} id={result.versionId} disabled={bench.blocked || !!busy}
+                filename={stem + "-" + engine + "-" + result.versionId.slice(0, 8) + ".jpg"} onExport={bench.exported} /> :
+              <a href={result.url} download={stem + "-" + engine + ".jpg"}>下载 JPEG</a>)}
           </div>}
           <small>仅处理临时 RAW 副本，不启用 AI 降噪。{bench?.queued ? "已加入批次。更新本张草稿后，在批次栏统一生成并保存。" : bench ? "保存版本会把 JPEG 与参数写入工作区。切换照片将清除临时结果。" : "切换照片或关闭详情会清除临时结果。请先下载需要的成片。"}</small>
         </>}

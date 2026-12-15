@@ -12,7 +12,7 @@ def query_selected_captures(database_path: Path, capture_ids: list[int]) -> dict
     connection = connect_readonly(database_path)
     try:
         rows = connection.execute(
-            f"""SELECT c.id, c.stem, c.captured_at,
+            f"""SELECT c.id, c.stem, c.captured_at, c.pairing_status,
                 (SELECT e.proposed_name FROM event_captures ec
                  JOIN events e ON e.id=ec.event_id WHERE ec.capture_id=c.id
                  ORDER BY e.id LIMIT 1) AS album_name,

@@ -6,6 +6,8 @@ import { getJson, developRaw, exportDeveloped } from "../../api";
 import { preferenceKey } from "../details/RawDevelopmentPanel";
 import { LightroomView } from "./LightroomView";
 import { luminance } from "./Histogram";
+import { initial } from "../details/RawAdjustments";
+import type { Work } from "./DevelopedGallery";
 import { DevelopmentView } from "./DevelopmentView";
 
 vi.mock("../../api", async importOriginal => ({
@@ -16,6 +18,12 @@ let root: Root;
 let host: HTMLDivElement;
 const openCapture = vi.fn();
 const button = (name: string) => [...host.querySelectorAll("button")].find(b => b.textContent === name)!;
+function work(id: string, number = 1): Work {
+  return { id: id.repeat(32), stem: "P1", capture_id: 1, number, total: 2,
+    created_at: "2026-12-15T00:00:00Z", linked: true, jpeg_present: true,
+    source_key: "1".repeat(64), exports: [], album_name: "飞行",
+    recipe: { ...initial.darktable, engine: "darktable", output: "full" } };
+}
 async function click(name: string) { await act(() => button(name).click()); }
 async function mount(engines: string[], batch = false) {
   vi.mocked(getJson).mockImplementation(async (url, opts) => {
@@ -27,6 +35,7 @@ async function mount(engines: string[], batch = false) {
       id: url.split("save_version=")[1], capture_id: Number(url.match(/capture_id=(\d+)/)?.[1]),
       recipe: JSON.parse(String(opts?.body)),
     };
+    if (url === "/api/developed/summary") return { total: 2, counts: { ["1:" + "1".repeat(64)]: 2 } };
     if (url.startsWith("/api/developed")) return { count: 0, damaged: 0, items: [] };
     if (url === "/api/lightroom/status") throw new Error("预检不可用");
     throw new Error("unexpected " + url);
@@ -131,7 +140,7 @@ it("restores a saved version without rendering and packs only checked works", as
   await mount(["darktable", "alcedo"]);
   const id = "a".repeat(32);
   vi.mocked(getJson).mockResolvedValueOnce({ count: 1, items: [{
-    id, capture_id: 1, stem: "P1", created_at: "2026-12-15T00:00:00Z",
+    ...work("a"), id,
     recipe: { engine: "alcedo", output: "full", exposure: 2, contrast: 0, highlights: 0, shadows: 0, saturation: 0, sharpness: 0 },
   }] });
   await act(() => {
@@ -242,4 +251,71 @@ it("computes sampled shadow and highlight percentages from the actual displayed 
   expect(stats.black).toBe("25.0");
   expect(stats.white).toBe("25.0");
   expect(stats.bins[64]).toBe(1);
+});
+
+it("counts only matching versions and compares two saved works across pages without launching an engine", async () => {
+  await mount([], true);
+  expect(host.querySelector(".work-count")?.textContent).toBe("2 版");
+  expect(host.querySelectorAll(".work-count")).toHaveLength(1);
+  const a = work("a"), b = work("b", 2);
+  vi.mocked(getJson).mockResolvedValueOnce({ count: 21, items: [b] });
+  await click("作品库 · 2");
+  expect(button("载入版本")).toBeUndefined();
+  await click("原片详情");
+  expect(openCapture).toHaveBeenCalledWith(1, [1], "analyze");
+  const check = async () => { await act(() => host.querySelector<HTMLInputElement>(".dev-record input")!.click()); };
+  await check();
+  vi.mocked(getJson).mockResolvedValueOnce({ count: 21, items: [a] });
+  await act(() => host.querySelector<HTMLButtonElement>('[aria-label="下一页作品"]')!.click());
+  await check();
+  await click("对比两个版本");
+  expect([...host.querySelectorAll(".work-viewer img")].map(img => img.getAttribute("src"))).toEqual(
+    [b, a].map(v => "/api/developed/" + v.id));
+  expect(developRaw).not.toHaveBeenCalled();
+  await act(() => host.querySelector<HTMLButtonElement>('[role=dialog] [aria-label="关闭"]')!.click());
+  await click("同源版本");
+  expect(getJson).toHaveBeenLastCalledWith(expect.stringContaining("related=" + a.id), expect.anything());
+});
+
+it("does not join unrelated or stale works by filename and still allows export history lookup", async () => {
+  await mount(["darktable"], true);
+  const old = { ...work("a"), linked: false, jpeg_present: false,
+    exports: [{ id: "b".repeat(32), created_at: "2026-12-15T01:00:00Z", format: "zip", count: 3, size_bytes: 1000 }] };
+  vi.mocked(getJson).mockResolvedValueOnce({ count: 2, items: [old, { ...old, id: "c".repeat(32), source_key: "2".repeat(64) }] });
+  await click("作品库 · 2");
+  expect(button("原片详情")).toBeUndefined();
+  expect(button("载入版本")).toBeUndefined();
+  for (const input of host.querySelectorAll<HTMLInputElement>(".dev-record input")) await act(() => input.click());
+  expect(button("对比两个版本").disabled).toBe(true);
+  await click("查看本批 · 3");
+  expect(getJson).toHaveBeenLastCalledWith(expect.stringContaining("export_id=" + old.exports[0].id), expect.anything());
+});
+
+it("keeps a prepared JPEG downloadable when it leaves the unrecorded filter", async () => {
+  await mount(["darktable"], true);
+  await click("作品库 · 2");
+  const item = work("c");
+  vi.mocked(getJson).mockResolvedValueOnce({ count: 1, items: [item] });
+  const status = host.querySelector<HTMLSelectElement>('[aria-label="筛选作品状态"]')!;
+  await act(() => { status.value = "unrecorded"; status.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(getJson).toHaveBeenLastCalledWith(expect.stringContaining("status=unrecorded"), expect.anything());
+  vi.mocked(exportDeveloped).mockResolvedValueOnce(new Blob());
+  await click("准备 JPEG");
+  expect(exportDeveloped).toHaveBeenCalledWith([item.id], "jpeg");
+  expect(host.querySelector(".dev-record")).toBeNull();
+  expect(host.querySelector<HTMLAnchorElement>(".dev-gallery a")?.download).toBe("P1-darktable-cccccccc.jpg");
+});
+
+it("loads an off-page work against its own RAW without writing or rendering", async () => {
+  await mount(["darktable"], true);
+  const item = { ...work("e"), capture_id: 55, stem: "Other", source_key: "5".repeat(64) };
+  vi.mocked(getJson).mockResolvedValueOnce({ count: 1, items: [item] });
+  await click("作品库 · 2");
+  await click("载入版本");
+  expect(host.querySelector(".dev-controls strong")?.textContent).toBe("Other");
+  expect(host.querySelector(".dev-canvas img")?.getAttribute("src")).toBe("/api/developed/" + item.id);
+  expect(developRaw).not.toHaveBeenCalled();
+  expect(exportDeveloped).not.toHaveBeenCalled();
+  await click("生成预览");
+  expect(developRaw).toHaveBeenCalledWith(55, expect.objectContaining({ engine: "darktable" }), item.source_key);
 });

@@ -10,7 +10,7 @@ const limit = 20;
 const editable = (item: Entry) => !item.version && !item.issue;
 const pending = (item: Entry) => editable(item) && !!item.draft;
 
-export function useRawBatch() {
+export function useRawBatch(onExport: () => void) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [active, setActive] = useState<number | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -98,7 +98,10 @@ export function useRawBatch() {
     lock.current = true; setPacking(true); setMessage(""); setBundle("");
     try {
       const zip = await exportDeveloped(finished);
-      if (mounted.current) setBundle(URL.createObjectURL(zip));
+      if (mounted.current) {
+        onExport();
+        setBundle(URL.createObjectURL(zip));
+      }
     } catch (error) { setMessage((error as Error).message); }
     finally { lock.current = false; setPacking(false); }
   }

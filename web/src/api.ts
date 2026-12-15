@@ -66,11 +66,12 @@ export async function developRaw(captureId: number, body: object, source?: strin
   return response.blob();
 }
 
-export async function exportDeveloped(ids: string[]) {
+export async function exportDeveloped(ids: string[], format: "zip" | "jpeg" = "zip") {
   const response = await request("/api/exports/developed", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, format }),
   });
-  if (response.headers.get("content-type") !== "application/zip") throw new Error("未收到成片压缩包");
+  if (response.headers.get("content-type") !== (format === "zip" ? "application/zip" : "image/jpeg"))
+    throw new Error("未收到预期格式的成片，请核对导出记录");
   return response.blob();
 }
 

@@ -3034,17 +3034,33 @@ def create_app(
     def saved_versions(
         capture_id: Annotated[int | None, Query(gt=0)] = None,
         offset: Annotated[int, Query(ge=0)] = 0,
+        search: Annotated[str, Query(max_length=120)] = "",
+        engine: Literal["darktable", "alcedo"] | None = None,
+        status: Literal["exported", "unrecorded", "linked", "detached"] | None = None,
+        related: developed.VersionId | None = None,
+        export_id: developed.VersionId | None = None,
     ) -> dict:
         try:
-            return developed.list_versions(settings, capture_id, offset)
-        except (DevelopmentError, OSError) as exc:
+            return developed.list_versions(
+                settings, capture_id, offset, search=search, engine=engine,
+                status=status, related=related, export_id=export_id,
+            )
+        except (DevelopmentError, OSError, ValueError) as exc:
             raise HTTPException(status_code=409, detail="无法读取工作区成片目录") from exc
 
-    @app.get("/api/developed/{version_id}")
-    def saved_photo(version_id: developed.VersionId) -> Response:
+    @app.get("/api/developed/summary")
+    def developed_summary() -> dict:
         try:
-            jpeg = developed.read_jpeg(settings, version_id)
-        except (DevelopmentError, OSError, ValueError) as exc:
+            return developed.summary(settings)
+        except (DevelopmentError, OSError) as exc:
+            raise HTTPException(status_code=409, detail="无法读取成片统计") from exc
+
+    @app.get("/api/developed/{version_id}")
+    def saved_photo(version_id: developed.VersionId, preview: bool = False) -> Response:
+        try:
+            load = developed.preview if preview else developed.read_jpeg
+            jpeg = load(settings, version_id)
+        except (DevelopmentError, OSError, ValueError, Image.DecompressionBombError) as exc:
             raise HTTPException(status_code=404, detail="成片缺失或校验失败") from exc
         return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
@@ -3056,7 +3072,8 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=409, detail="成片缺失或损坏，请刷新作品列表") from exc
-        return Response(bundle, media_type="application/zip", headers={"Cache-Control": "no-store"})
+        mime = "image/jpeg" if selection.format == "jpeg" else "application/zip"
+        return Response(bundle, media_type=mime, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/exports/photos", status_code=201)
     def create_photo_export(request: PhotoExportRequest) -> dict[str, Any]:
