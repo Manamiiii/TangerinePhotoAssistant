@@ -5,17 +5,31 @@ import sqlite3
 import stat
 from collections.abc import Iterator
 from hashlib import sha1
+from io import BytesIO
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from time import monotonic, time_ns
 from uuid import uuid4
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageFilter, ImageOps, ImageStat, UnidentifiedImageError
 
 from .database import connect_readonly
 from .settings import Settings
 
 ALLOWED_EDGES = (320, 640, 1280)
+DETAIL_EDGE = 512
+
+
+def _edge_strength(image: Image.Image) -> float | None:
+    """Local high frequency contrast, not a subject or focus classifier."""
+    if min(image.size) < 32:
+        return None
+    gray = image.convert("L")
+    if ImageStat.Stat(gray).stddev[0] < 4:
+        return None
+    kernel = ImageFilter.Kernel((3, 3), (0, -1, 0, -1, 4, -1, 0, -1, 0), scale=2, offset=128)
+    edges = gray.filter(kernel).crop((1, 1, gray.width - 1, gray.height - 1))
+    return round(ImageStat.Stat(edges).stddev[0], 2)
 
 
 class ThumbnailCacheUnavailable(OSError):
@@ -92,6 +106,41 @@ class ThumbnailCache:
         if not target.is_relative_to(self.root):
             raise RuntimeError("Invalid thumbnail cache path")
         return target
+
+    def detail(self, capture_id: int, x: int, y: int) -> tuple[bytes, float | None, int, int]:
+        """Read a native-scale JPG patch at a point in oriented image coordinates."""
+        if not (0 <= x <= 10000 and 0 <= y <= 10000):
+            raise ValueError("Invalid detail coordinates")
+        with self._generation_slots:
+            row = self._source(capture_id)
+            path = _resolved_path(Path(row["path"]))
+            if not path.is_relative_to(_resolved_path(self.settings.originals)) or not path.is_file():
+                raise FileNotFoundError("原片不在当前图库")
+            expected = (row["size_bytes"], row["modified_ns"])
+            with path.open("rb") as stream:
+                before = os.fstat(stream.fileno())
+                if (before.st_size, before.st_mtime_ns) != expected:
+                    raise ValueError("Source changed")
+                with Image.open(stream, formats=["JPEG"]) as original:
+                    ImageOps.exif_transpose(original, in_place=True)
+                    w, h = original.size
+                    cx, cy = round(x * (w - 1) / 10000), round(y * (h - 1) / 10000)
+                    r = DETAIL_EDGE // 2
+                    left, top = max(0, cx - r), max(0, cy - r)
+                    patch = original.crop((left, top, min(w, cx + r), min(h, cy + r)))
+                after = os.fstat(stream.fileno())
+                if (after.st_size, after.st_mtime_ns) != expected:
+                    raise ValueError("Source changed")
+            # Exclude padding and measure only the central area at both zoom levels.
+            px, py = cx - left, cy - top
+            sample = patch.crop((max(0, px-80), max(0, py-80),
+                                 min(patch.width, px+80), min(patch.height, py+80)))
+            strength = _edge_strength(sample)
+            output = Image.new("RGB", (DETAIL_EDGE, DETAIL_EDGE), "#101010")
+            output.paste(patch.convert("RGB"), (r - px, r - py))
+            data = BytesIO()
+            output.save(data, "PNG", compress_level=2)
+            return data.getvalue(), strength, w, h
 
     def get(self, capture_id: int, max_edge: int) -> Path:
         self._check_root()

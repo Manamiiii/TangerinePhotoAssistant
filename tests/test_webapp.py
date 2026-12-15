@@ -1,5 +1,7 @@
 import asyncio
 import unittest
+from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
@@ -67,6 +69,50 @@ def settings_for(root: Path) -> Settings:
 
 
 class WebAppQueryTests(unittest.TestCase):
+    def test_comparison_detail_orients_and_crops_real_pixels_without_metadata(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = settings_for(root)
+            config = root / "config.toml"
+            write_safe_config(config, settings.originals, settings.workspace, settings.cache_root)
+            source = settings.originals / "sample.jpg"
+            image = Image.new("RGB", (1200, 800), "navy")
+            for i in range(700, 1100, 12):
+                image.paste("white", (i, 200, i + 6, 600))
+            exif = Image.Exif()
+            exif[274] = 6
+            exif[270] = "private test metadata"
+            image.save(source, exif=exif, quality=96)
+            original = source.read_bytes()
+            with closing(connect(settings.database_path)) as db:
+                scan_library(db, settings)
+                rebuild_captures(db)
+            with TestClient(create_app(config), base_url="http://localhost") as client:
+                url = "/api/comparison/1/detail?x=5000&y="
+                self.assertEqual(client.get(url + "10001").status_code, 422)
+                self.assertEqual(client.get(url + "2000").headers["x-edge-strength"], "unknown")
+                sharp = client.get(url + "7500")
+                self.assertEqual(sharp.status_code, 200)
+                self.assertEqual(sharp.headers["content-type"], "image/png")
+                self.assertEqual(sharp.headers["cache-control"], "no-store")
+                self.assertEqual(sharp.headers["x-photo-width"], "800")
+                self.assertEqual(sharp.headers["x-photo-height"], "1200")
+                self.assertGreater(float(sharp.headers["x-edge-strength"]), 0)
+                with Image.open(BytesIO(sharp.content)) as tile, Image.open(source) as jpg:
+                    self.assertEqual(tile.size, (512, 512))
+                    self.assertEqual(tile.getpixel((256, 256)), jpg.getpixel((899, 399)))
+                    self.assertFalse(tile.getexif())
+                self.assertEqual(source.read_bytes(), original)
+                source.write_bytes(b"changed")
+                self.assertEqual(client.get(url + "7500").status_code, 404)
+                outside = root / "outside.jpg"
+                outside.write_bytes(original)
+                with closing(connect(settings.database_path)) as db:
+                    db.execute("UPDATE files SET path=?, modified_ns=?",
+                               (str(outside), outside.stat().st_mtime_ns))
+                    db.commit()
+                self.assertEqual(client.get(url + "7500").status_code, 404)
+
     def test_thumbnail_maintenance_runs_after_the_image_body(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

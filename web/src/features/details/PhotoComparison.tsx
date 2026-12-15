@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DetailLoupe } from "./DetailLoupe";
 import { imageIsReady, previewUrl } from "./viewerState";
 
-export type ComparePhoto = { id: number; stem?: string; album_name?: string | null };
+export type ComparePhoto = { id: number; stem?: string; album_name?: string | null; info?: string };
 export type CompareTransform = { zoom: number; x: number; y: number };
 export const comparisonFit: CompareTransform = { zoom: 1, x: 0, y: 0 };
 export function clampComparison(value: CompareTransform): CompareTransform {
@@ -33,6 +34,7 @@ function CompareImage({ photo, transform }: { photo: ComparePhoto; transform: Co
 
 export function PhotoComparison({ photos, back, backLabel = "返回已选清单" }: { photos: [ComparePhoto, ComparePhoto]; back: () => void; backLabel?: string }) {
   const [layout, setLayout] = useState<"side" | "stack" | "single">("side");
+  const [loupe, setLoupe] = useState(false);
   const [active, setActive] = useState(0);
   const [transform, setTransform] = useState(comparisonFit);
   const backButton = useRef<HTMLButtonElement>(null);
@@ -53,15 +55,27 @@ export function PhotoComparison({ photos, back, backLabel = "返回已选清单"
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => { element.removeEventListener("wheel", wheel); release(); };
-  }, [zoom, release]);
+  }, [zoom, release, loupe]);
+  const previous = useRef([photos[0].id, photos[1].id]);
+  useEffect(() => {
+    release();
+    const [left, right] = previous.current;
+    if (left === photos[0].id && right !== photos[1].id) setActive(1);
+    if (right === photos[1].id && left !== photos[0].id) setActive(0);
+    previous.current = [photos[0].id, photos[1].id];
+  }, [photos[0].id, photos[1].id, release]);
   const changeLayout = (next: typeof layout) => { release(); setTransform(comparisonFit); setLayout(next); };
   return <div className={`photo-comparison layout-${layout}`}>
-    <div className="comparison-toolbar"><button ref={backButton} onClick={back}>{backLabel}</button><button onClick={() => { release(); setTransform(comparisonFit); }}>适应窗口</button>
-      <button aria-label="同步缩小" disabled={transform.zoom <= 1} onClick={() => zoom(-.25)}>−</button><span>适应尺寸 × {transform.zoom.toFixed(2)}</span><button aria-label="同步放大" disabled={transform.zoom >= 6} onClick={() => zoom(.25)}>＋</button></div>
+    <div className="comparison-toolbar"><button ref={backButton} onClick={back}>{backLabel}</button>
+      <button aria-pressed={loupe} onClick={() => { release(); setLoupe(!loupe); }}>{loupe ? "返回整图" : "原尺寸局部"}</button>
+      {!loupe && <><button onClick={() => { release(); setTransform(comparisonFit); }}>适应窗口</button>
+      <button aria-label="同步缩小" disabled={transform.zoom <= 1} onClick={() => zoom(-.25)}>−</button><span>适应尺寸 × {transform.zoom.toFixed(2)}</span><button aria-label="同步放大" disabled={transform.zoom >= 6} onClick={() => zoom(.25)}>＋</button></>}
+    </div>
+    {loupe ? <DetailLoupe photos={photos} /> : <>
     <div className="comparison-layout-toolbar"><div className="section-tabs comparison-layout-options" role="group" aria-label="对比布局">{([['side', '左右并排'], ['stack', '上下排列'], ['single', '单图切换']] as const).map(([value, label]) => <button key={value} className={layout === value ? "active" : ""} aria-pressed={layout === value} onClick={() => changeLayout(value)}>{label}</button>)}</div>{layout === "single" && <div className="section-tabs comparison-photo-options" role="group" aria-label="当前对比照片">{photos.map((photo, index) => <button key={photo.id} className={active === index ? "active" : ""} aria-pressed={active === index} onClick={() => { release(); setActive(index); }}>{index === 0 ? "A" : "B"} · {photo.stem ?? photo.id}</button>)}</div>}</div>
-    <p>两张同步缩放与移动；放大后拖动，或聚焦图片后用方向键移动。使用最长边 1280px 的 JPG 预览，非原片像素级对比；不同构图不会自动对齐主体。</p>
+    <p>滚轮同步缩放，拖动或用方向键同步移动。整图使用 1280px JPG 预览，检查细节请点「原尺寸局部」。</p>
     <div ref={surface} className="photo-comparison-panes">{photos.map((photo, index) => <section key={photo.id} hidden={layout === "single" && index !== active}>
-      <header><strong>{photo.stem ?? `照片 ${photo.id}`}</strong><small>{photo.album_name ?? "未归入相册"}</small></header>
+      <header><strong>{index ? "B" : "A"} · {photo.stem ?? `照片 ${photo.id}`}</strong><small>{photo.info ?? photo.album_name ?? "未归入相册"}</small></header>
       <div className="photo-comparison-image" tabIndex={0} aria-label={`${photo.stem ?? photo.id} 对比预览，方向键同步移动`}
         onKeyDown={(event) => {
           if (event.ctrlKey || event.altKey || event.metaKey || event.target !== event.currentTarget) return;
@@ -82,5 +96,6 @@ export function PhotoComparison({ photos, back, backLabel = "返回已选清单"
         <CompareImage photo={photo} transform={transform} />
       </div>
     </section>)}</div>
+    </>}
   </div>;
 }

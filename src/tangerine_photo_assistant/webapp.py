@@ -23,6 +23,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
@@ -2757,6 +2758,22 @@ def create_app(
             headers={"Cache-Control": "private, max-age=86400"},
             background=BackgroundTask(thumbnail_cache.prune_if_due),
         )
+
+    @app.get("/api/comparison/{capture_id}/detail")
+    def comparison_detail(
+        capture_id: int,
+        x: Annotated[int, Query(ge=0, le=10000)],
+        y: Annotated[int, Query(ge=0, le=10000)],
+    ) -> Response:
+        try:
+            data, strength, width, height = thumbnail_cache.detail(capture_id, x, y)
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise HTTPException(status_code=404, detail="无法读取局部，请检查 JPG 是否在线及索引是否最新") from exc
+        return Response(data, media_type="image/png", headers={
+            "Cache-Control": "no-store",
+            "X-Photo-Width": str(width), "X-Photo-Height": str(height),
+            "X-Edge-Strength": str(strength) if strength is not None else "unknown",
+        })
 
     @app.get("/api/cache/thumbnails")
     def thumbnail_cache_summary() -> dict[str, int]:
