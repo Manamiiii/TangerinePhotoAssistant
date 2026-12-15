@@ -62,6 +62,14 @@ export async function developRaw(captureId: number, body: object): Promise<Blob>
   return response.blob();
 }
 
+export async function exportDeveloped(ids: string[]) {
+  const response = await request("/api/exports/developed", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }),
+  });
+  if (response.headers.get("content-type") !== "application/zip") throw new Error("未收到成片压缩包");
+  return response.blob();
+}
+
 export function libraryCapturesUrl(query: LibraryQuery, offset: number) {
   const parameters = new URLSearchParams({
     limit: String(query.pageSize), offset: String(offset), sort: query.sort,

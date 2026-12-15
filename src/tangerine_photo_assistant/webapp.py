@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import album_archive
+from . import album_archive, developed
 from .raw_development import DevelopRequest, DevelopmentError, develop, engines
 from .app_paths import resource_root
 from .service_runtime import CONTROL_HEADER, TERMINAL_TASK_STATES, ServiceControl
@@ -1430,6 +1430,7 @@ def _query_library_captures(
     album_id: int | None = None,
     collection_id: int | None = None,
     unassigned_only: bool = False,
+    paired_only: bool = False,
     category: str | None = None,
     camera_model: str | None = None,
     lens_model: str | None = None,
@@ -1456,6 +1457,7 @@ def _query_library_captures(
         album_id=album_id,
         collection_id=collection_id,
         unassigned_only=unassigned_only,
+        paired_only=paired_only,
         category=category,
         camera_model=camera_model,
         lens_model=lens_model,
@@ -1892,7 +1894,7 @@ def create_app(
                     return JSONResponse(status_code=409, content={
                         'detail': '照片正在导出；评分和标签仍可编辑，其他写入请等待导出完成',
                     })
-                if path == '/api/exports/raw-development':
+                if path in {'/api/exports/raw-development', '/api/exports/developed'}:
                     if state['status'] in {'running', 'paused'}:
                         return JSONResponse(status_code=409, content={'detail': '请先完成当前任务，再进行 RAW 显影'})
                 elif path != '/api/exports/photos':
@@ -2084,6 +2086,7 @@ def create_app(
         album_id: int | None = Query(default=None, ge=1),
         collection_id: int | None = Query(default=None, ge=1),
         unassigned: bool = False,
+        paired_only: bool = False,
         category: str | None = Query(default=None, max_length=40),
         camera_model: str | None = Query(default=None, max_length=200),
         lens_model: str | None = Query(default=None, max_length=240),
@@ -2116,6 +2119,7 @@ def create_app(
                 review_condition=review_condition,
                 search=search, sort=sort, collapse_groups=collapse_groups,
                 unassigned_only=unassigned,
+                paired_only=paired_only,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -2982,12 +2986,48 @@ def create_app(
         return {"engines": list(engines(settings))}
 
     @app.post("/api/exports/raw-development")
-    def render_raw(capture_id: Annotated[int, Query(gt=0)], request: DevelopRequest) -> Response:
+    def render_raw(
+        capture_id: Annotated[int, Query(gt=0)], request: DevelopRequest,
+        save_version: Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")] = None,
+    ) -> Response:
         try:
+            if save_version:
+                version = developed.save_version(settings, capture_id, save_version, request)
+                return JSONResponse(version.model_dump(mode="json"), status_code=201)
             jpeg = develop(settings, capture_id, request)
         except DevelopmentError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=409, detail="无法保存，请核对工作区和已保存作品") from exc
         return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/developed")
+    def saved_versions(
+        capture_id: Annotated[int | None, Query(gt=0)] = None,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict:
+        try:
+            return developed.list_versions(settings, capture_id, offset)
+        except (DevelopmentError, OSError) as exc:
+            raise HTTPException(status_code=409, detail="无法读取工作区成片目录") from exc
+
+    @app.get("/api/developed/{version_id}")
+    def saved_photo(version_id: developed.VersionId) -> Response:
+        try:
+            jpeg = developed.read_jpeg(settings, version_id)
+        except (DevelopmentError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="成片缺失或校验失败") from exc
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/exports/developed")
+    def download_versions(selection: developed.ExportVersions) -> Response:
+        try:
+            bundle = developed.export_versions(settings, selection)
+        except DevelopmentError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="成片缺失或损坏，请刷新作品列表") from exc
+        return Response(bundle, media_type="application/zip", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/exports/photos", status_code=201)
     def create_photo_export(request: PhotoExportRequest) -> dict[str, Any]:

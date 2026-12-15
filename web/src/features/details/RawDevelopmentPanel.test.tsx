@@ -25,6 +25,7 @@ async function mount(engines: string[], count = 1) {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
+  vi.stubGlobal("localStorage", { getItem: () => null });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);

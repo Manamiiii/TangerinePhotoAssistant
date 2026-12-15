@@ -7,7 +7,8 @@ import json
 import os
 import shutil
 import subprocess
-from contextlib import closing
+import time
+from contextlib import closing, contextmanager
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -188,14 +189,32 @@ def _alcedo(program: Path, source: Path, req: DevelopRequest) -> bytes:
             raise DevelopmentError("未确认 Alcedo 临时会话退出，请核对程序状态")
 
 
+@contextmanager
+def _temporary_work():
+    temporary = TemporaryDirectory(prefix="tangerine-raw-")
+    try:
+        yield Path(temporary.name)
+    finally:
+        # A successful Alcedo stop can precede the final log/cache handle close.
+        # Retry only cleanup of this request's own temporary files, never the render.
+        for delay in (0, .1, .25, .5, 1, 2):
+            if delay:
+                time.sleep(delay)
+            try:
+                temporary.cleanup()
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in {5, 32, 145} or delay == 2:
+                    raise DevelopmentError("无法清理临时显影目录，请检查磁盘和程序占用") from exc
+
+
 def develop(settings: Settings, capture_id: int, request: DevelopRequest) -> bytes:
     program = engines(settings).get(request.engine)
     if not program:
         raise DevelopmentError("所选显影程序未配置或不可用，请检查配置后重启")
     try:
         source = _source(settings, capture_id)
-        with TemporaryDirectory(prefix="tangerine-raw-") as folder:
-            work = Path(folder)
+        with _temporary_work() as work:
             for name in ("app", "local", "conf", "cache", "sessions", "settings"):
                 (work / name).mkdir()
             copy = work / ("photo" + source.suffix.lower())

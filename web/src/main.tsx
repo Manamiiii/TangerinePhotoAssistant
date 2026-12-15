@@ -7,7 +7,8 @@ import { getJson, libraryCapturesUrl } from "./api";
 import type { Task } from "./components/TaskCard";
 import { useTaskMonitor } from "./useTaskMonitor";
 import { ArchiveView, type ArchiveStatus } from "./features/system/ArchiveView";
-import { LightroomView, type LightroomManifest, type LightroomManifestScope, type LightroomStatus } from "./features/system/LightroomView";
+import { LightroomView, type LightroomManifest, type LightroomManifestScope } from "./features/system/LightroomView";
+import { DevelopmentView } from "./features/system/DevelopmentView";
 import type { EditableSettings, SettingsStatus, SystemCapabilities } from "./features/system/types";
 import { SettingsView } from "./features/system/SettingsView";
 import { EquipmentView } from "./features/equipment/EquipmentView";
@@ -43,6 +44,7 @@ type Toast = { id: number; kind: "success" | "error"; message: string; actionLab
 
 function App() {
   const [view, setView] = useState<View>(initialNavigation.view);
+  const [showDevelopment, setShowDevelopment] = useState(() => window.localStorage.getItem("tangerine-show-development") !== "off");
   const [lastWorkspaceView, setLastWorkspaceView] = useState<View>(() => {
     const saved = window.localStorage.getItem("tangerine-last-workspace") as View | null;
     return saved && saved !== "home" ? saved : "library";
@@ -131,7 +133,6 @@ function App() {
   const [equipment, setEquipment] = usePageResource<EquipmentCatalog>("/api/equipment", visible.has("equipment"), resourceKey("equipment"), reportReadError);
   const [archive, setArchive] = usePageResource<ArchiveStatus>("/api/archive/status", visible.has("archive"), resourceKey("archive"), reportReadError);
   const [activeLibraryBaseline, setActiveLibraryBaseline] = usePageResource<ArchiveStatus>("/api/active-library/baseline/status", visible.has("activeBaseline"), resourceKey("activeBaseline"), reportReadError);
-  const [lightroomStatus] = usePageResource<LightroomStatus>("/api/lightroom/status", visible.has("lightroom"), resourceKey("lightroom"), reportReadError);
   const [capabilities] = usePageResource<SystemCapabilities>("/api/system/capabilities", visible.has("capabilities"), resourceKey("capabilities"), reportReadError);
   const [settingsStatus, setSettingsStatus] = usePageResource<SettingsStatus>("/api/settings", visible.has("settings"), resourceKey("settings"), reportReadError);
   const [homePhotos] = usePageResource<LibraryCapturesResponse>("/api/library/captures?limit=8&offset=0&sort=newest",
@@ -1094,7 +1095,7 @@ function App() {
     analysis: ["ANALYSIS / REVIEW", "质量分析", "批量运行技术检测与本地模型，在单张详情中复核结果"],
     statistics: ["STATISTICS", "摄影统计", "从器材、参数和选片结果理解拍摄习惯"],
     equipment: ["EQUIPMENT", "设备管理", "器材档案与实际使用统计"],
-    lightroom: ["OUTPUT", "后期输出", "检查评分与相册后生成 Lightroom 只读准备清单"],
+    lightroom: ["DEVELOP", "后期工作台", "筛选照片，按需显影、比较与保存作品"],
     archive: ["SYSTEM / MAINTENANCE", "系统维护", "按需检查活动图库与历史存档完整性"],
     settings: ["SETTINGS", "应用设置", "随时调整目录与本地能力；保存不会移动任何照片或数据库"],
   }[view];
@@ -1114,7 +1115,7 @@ function App() {
           <button aria-current={view === "statistics" ? "page" : undefined} title="摄影统计" className={`nav-item ${view === "statistics" ? "active" : ""}`} onClick={() => requestView("statistics")}><span>统</span>摄影统计</button>
           <span className="nav-group-label system-label">工具</span>
           <button aria-current={view === "equipment" ? "page" : undefined} title="设备管理" className={`nav-item ${view === "equipment" ? "active" : ""}`} onClick={() => requestView("equipment")}><span>器</span>设备管理</button>
-          <button aria-current={view === "lightroom" ? "page" : undefined} title="后期输出" className={`nav-item ${view === "lightroom" ? "active" : ""}`} onClick={() => requestView("lightroom")}><span>出</span>后期输出</button>
+          {showDevelopment && <button aria-current={view === "lightroom" ? "page" : undefined} title="后期工作台" className={`nav-item ${view === "lightroom" ? "active" : ""}`} onClick={() => requestView("lightroom")}><span>修</span>后期工作台</button>}
           <span className="nav-group-label system-label">系统</span>
           <button aria-current={view === "archive" ? "page" : undefined} title="系统维护" className={`nav-item ${view === "archive" ? "active" : ""}`} onClick={() => requestView("archive")}><span>维</span>系统维护</button>
           <button aria-current={view === "settings" ? "page" : undefined} title="应用设置" className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => requestView("settings")}><span>设</span>应用设置</button>
@@ -1138,7 +1139,7 @@ function App() {
           <span>{Object.values(readErrors).join("；")}</span>
           <button onClick={() => { setReadRetry((current) => current + 1); syncTask(); }}>重试读取</button>
         </div>}
-        {view === "home" && <HomeView openImport={() => setView("imports")} readErrors={readErrors} overview={overview} statistics={statistics} archive={archive} activeBaseline={activeLibraryBaseline} library={homePhotos} filters={libraryFilters} similarity={similaritySummary} task={task} capabilities={capabilities} firstRun={overview?.capture_total === 0 && !overview.latest_scan} openPhotos={() => { setLibraryLandingSection("photos"); setView("library"); }} openSetup={() => setView("settings")} openAlbums={() => { setLibraryLandingSection("albums"); setView("library"); }} openAlbum={(albumId) => { setLibraryLandingSection("photos"); setLibraryOffset(0); setLibraryQuery((current) => ({ ...current, albumId: String(albumId), collapseGroups: true })); setView("library"); }} openBursts={() => setView("bursts")} openAnalysis={() => { setQualityWorkflowFilter("open"); setQualityFilter("problems"); setView("analysis"); }} openStatistics={() => setView("statistics")} continueLabel={({ imports: "导入新照片", library: "照片图库", bursts: "相似选片", analysis: "质量分析", statistics: "摄影统计", equipment: "设备管理", lightroom: "后期输出", archive: "系统维护", settings: "应用设置", home: "首页概览" } as Record<View, string>)[lastWorkspaceView]} continueWork={() => setView(lastWorkspaceView)} openUnassigned={() => { setLibraryLandingSection("photos"); setLibraryOffset(0); setLibraryQuery((current) => ({ ...current, albumId: "__unassigned__", collapseGroups: false })); setView("library"); }} openMaintenance={() => setView("archive")} openCapture={openCapture} />}
+        {view === "home" && <HomeView openImport={() => setView("imports")} readErrors={readErrors} overview={overview} statistics={statistics} archive={archive} activeBaseline={activeLibraryBaseline} library={homePhotos} filters={libraryFilters} similarity={similaritySummary} task={task} capabilities={capabilities} firstRun={overview?.capture_total === 0 && !overview.latest_scan} openPhotos={() => { setLibraryLandingSection("photos"); setView("library"); }} openSetup={() => setView("settings")} openAlbums={() => { setLibraryLandingSection("albums"); setView("library"); }} openAlbum={(albumId) => { setLibraryLandingSection("photos"); setLibraryOffset(0); setLibraryQuery((current) => ({ ...current, albumId: String(albumId), collapseGroups: true })); setView("library"); }} openBursts={() => setView("bursts")} openAnalysis={() => { setQualityWorkflowFilter("open"); setQualityFilter("problems"); setView("analysis"); }} openStatistics={() => setView("statistics")} continueLabel={({ imports: "导入新照片", library: "照片图库", bursts: "相似选片", analysis: "质量分析", statistics: "摄影统计", equipment: "设备管理", lightroom: "后期工作台", archive: "系统维护", settings: "应用设置", home: "首页概览" } as Record<View, string>)[lastWorkspaceView]} continueWork={() => setView(lastWorkspaceView)} openUnassigned={() => { setLibraryLandingSection("photos"); setLibraryOffset(0); setLibraryQuery((current) => ({ ...current, albumId: "__unassigned__", collapseGroups: false })); setView("library"); }} openMaintenance={() => setView("archive")} openCapture={openCapture} />}
         {view === "imports" && <Suspense fallback={<p role="status">正在载入导入页面…</p>}><ImportView filters={libraryFilters} task={task} acceptTask={acceptTask} openAlbum={(id) => { setLibraryLandingSection("photos"); setLibraryOffset(0); setLibraryQuery((current) => ({...current, albumId: String(id), collapseGroups: true})); setView("library"); }} /></Suspense>}
         {view === "library" && <LibraryView openImport={() => setView("imports")}
           overview={overview} library={libraryCaptures} albums={events} filters={libraryFilters} equipment={equipment} query={libraryQuery}
@@ -1161,8 +1162,15 @@ function App() {
         {view === "statistics" && <StatisticsView loadError={readErrors["/api/statistics"]} statistics={statistics} openLibraryWith={openLibraryWith} />}
         {view === "equipment" && <EquipmentView equipment={equipment} changeOwnership={changeEquipmentOwnership} saveItem={saveEquipmentItem} deleteItem={deleteEquipmentItem} changeVisibility={changeEquipmentVisibility} />}
         {view === "archive" && <ArchiveView archive={archive} activeLibrary={activeLibraryBaseline} createBaseline={createBaseline} createActiveBaseline={createActiveBaseline} checkIntegrity={checkIntegrity} saveInvestigation={saveIntegrityInvestigation} />}
-        {view === "lightroom" && <LightroomView status={lightroomStatus} manifest={lightroomManifest} capabilities={capabilities} albums={libraryFilters?.albums ?? []} generateManifest={generateManifest} />}
-        {view === "settings" && <SettingsView status={settingsStatus} task={task} save={saveSettings} firstRun={overview?.capture_total === 0 && !overview.latest_scan} />}
+        {view === "lightroom" && <DevelopmentView filters={libraryFilters} revision={resourceKey("library")} openCapture={openCapture}>
+          <LightroomView revision={resourceKey("lightroom")} manifest={lightroomManifest} capabilities={capabilities}
+            albums={libraryFilters?.albums ?? []} generateManifest={generateManifest} />
+        </DevelopmentView>}
+        {view === "settings" && <SettingsView status={settingsStatus} task={task} save={saveSettings} firstRun={overview?.capture_total === 0 && !overview.latest_scan}
+          showDevelopment={showDevelopment} changeDevelopment={enabled => {
+            window.localStorage.setItem("tangerine-show-development", enabled ? "on" : "off");
+            setShowDevelopment(enabled);
+          }} />}
         {captureDetail && <CaptureDetailPanel detail={captureDetail} mode={detailMode} initialImmersive={detailInitialImmersive} close={closeCaptureDetail} saveAiReview={saveAiReview} saveReview={saveReview} saveTags={saveCaptureTags} saveEditRecipe={saveEditRecipe} restoreEditRecipe={restoreEditRecipe} navigate={(direction) => void navigateDetail(direction)} navigating={detailNavigating} hasPrev={canNavigateDetail(captureDetail.id, detailContext, detailNavigationScope, libraryCaptures, -1)} hasNext={canNavigateDetail(captureDetail.id, detailContext, detailNavigationScope, libraryCaptures, 1)} />}
         <div className="toast-stack" aria-live="polite">
           {toasts.map((toast) => <div key={toast.id} role={toast.kind === "error" ? "alert" : "status"} className={`toast ${toast.kind}`}><span>{toast.message}</span>{toast.action && <button onClick={() => { toast.action?.(); setToasts((current) => current.filter((item) => item.id !== toast.id)); }}>{toast.actionLabel}</button>}</div>)}

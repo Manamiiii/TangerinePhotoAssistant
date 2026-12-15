@@ -7,6 +7,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -101,6 +102,75 @@ class RawTests(unittest.TestCase):
             with self.assertRaisesRegex(raw.DevelopmentError, "当前图库"):
                 raw.develop(self.settings, 1, self.request)
             run.assert_not_called()
+
+    def test_optional_version_history_and_batch_export(self):
+        with (
+            TestClient(create_app(self.config), base_url="http://localhost") as client,
+            patch.object(raw, "_darktable", return_value=png()) as renderer,
+        ):
+            session = client.get("/api/session").json()
+            headers = {session["header"]: session["token"]}
+            endpoint = "/api/exports/raw-development?capture_id=1&save_version="
+            version_dir = self.settings.workspace / "Developed"
+            self.assertEqual(client.get("/api/developed").json()["items"], [])
+            self.assertFalse(version_dir.exists())
+            a, b = "1" * 32, "2" * 32
+            body = self.request.model_dump()
+            self.assertEqual(client.post(endpoint + a, json=body, headers=headers).status_code, 422)
+            body["output"] = "full"
+            self.assertEqual(client.post(endpoint + a, json=body).status_code, 403)
+            self.assertEqual(client.post(endpoint + "../x", json=body, headers=headers).status_code, 422)
+            renderer.assert_not_called()
+            for key in [a, b]:
+                response = client.post(endpoint + key, headers=headers, json=body)
+                self.assertEqual(response.status_code, 201, response.text)
+                self.assertEqual(response.json()["recipe"], body)
+            self.assertEqual(client.post(endpoint + a, json=body, headers=headers).status_code, 422)
+            self.assertEqual(renderer.call_count, 2)
+            self.assertEqual(client.get("/api/developed?capture_id=1").json()["count"], 2)
+            photo = client.get("/api/developed/" + a)
+            self.assertEqual(photo.headers["content-type"], "image/jpeg")
+            batch = "/api/exports/developed"
+            result = client.post(batch, headers=headers, json={"ids": [b, a, a]})
+            self.assertEqual(result.headers["content-type"], "application/zip")
+            with ZipFile(BytesIO(result.content)) as archive:
+                self.assertEqual(len(archive.namelist()), 2)
+                self.assertEqual(archive.read(archive.namelist()[0]), photo.content)
+            (version_dir / (a + ".jpg")).write_bytes(b"bad")
+            self.assertEqual(client.get("/api/developed/" + a).status_code, 404)
+            self.assertEqual(client.post(batch, headers=headers, json={"ids": [a]}).status_code, 422)
+            self.assertEqual(client.post(batch, headers=headers, json={"ids": ["../bad"]}).status_code, 422)
+            self.assertEqual(self.source.read_bytes(), b"raw data")
+            with closing(connect(self.settings.database_path)) as db:
+                db.execute("UPDATE files SET modified_ns=modified_ns+1 WHERE media_kind='raw'")
+                db.commit()
+            self.assertEqual(client.get("/api/developed?capture_id=1").json()["count"], 0)
+            self.assertEqual(client.get("/api/developed").json()["count"], 2)
+
+    def test_filter_by_pair_before_pagination(self):
+        for name in ["test.jpg", "other.jpg"]:
+            Image.new("RGB", (24, 32)).save(self.photos / name)
+        self.scan()
+        with TestClient(create_app(self.config), base_url="http://localhost") as client:
+            url = "/api/library/captures?limit=1&sort=name"
+            self.assertEqual(client.get(url).json()["count"], 2)
+            paired = client.get(url + "&paired_only=true").json()
+            self.assertEqual(paired["count"], 1)
+            self.assertEqual(paired["items"][0]["stem"], "test")
+
+    def test_delayed_cleanup_does_not_repeat_development(self):
+        locked = PermissionError("temporary handle")
+        locked.winerror = 32
+        with (
+            patch.object(raw, "TemporaryDirectory") as temp,
+            patch.object(raw.time, "sleep") as sleep,
+        ):
+            temp.return_value.name = str(self.settings.cache_root)
+            temp.return_value.cleanup.side_effect = [locked, None]
+            with raw._temporary_work() as folder:
+                self.assertEqual(folder, self.settings.cache_root)
+            self.assertEqual(temp.return_value.cleanup.call_count, 2)
+            sleep.assert_called_once_with(.1)
 
     def test_darktable_only_sees_copy_and_read_only_stack(self):
         with patch.object(raw, "_run") as run:

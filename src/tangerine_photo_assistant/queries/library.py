@@ -17,6 +17,7 @@ def query_library_captures(
     album_id: int | None = None,
     collection_id: int | None = None,
     unassigned_only: bool = False,
+    paired_only: bool = False,
     category: str | None = None,
     camera_model: str | None = None,
     lens_model: str | None = None,
@@ -46,6 +47,10 @@ def query_library_captures(
             "cf.file_id = (SELECT MIN(cf2.file_id) FROM capture_files cf2 JOIN files f2 ON f2.id = cf2.file_id WHERE cf2.capture_id = c.id AND cf2.role = 'jpeg' AND f2.present = 1)",
         ]
         parameters: list[Any] = []
+        if paired_only:
+            conditions.append("""c.pairing_status = 'paired' AND EXISTS (
+                SELECT 1 FROM capture_files raw_cf JOIN files rf ON rf.id=raw_cf.file_id
+                WHERE raw_cf.capture_id=c.id AND raw_cf.role='raw' AND rf.present=1)""")
         if collection_id is not None:
             if album_id is not None or unassigned_only:
                 raise ValueError("相册集不能与单个相册或未归入相册同时筛选")

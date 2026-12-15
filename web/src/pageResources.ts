@@ -21,7 +21,7 @@ export function visibleResources(view: AppView, albumContext: boolean, section: 
     bursts: ["filters", "similarity"],
     analysis: ["filters", "analysis", "preflight", "quality"],
     statistics: ["statistics"], equipment: ["equipment"],
-    lightroom: ["lightroom", "filters", "capabilities"],
+    lightroom: ["filters", "capabilities"],
     archive: ["archive", "activeBaseline"], settings: ["settings"],
   };
   for (const resource of pages[view]) resources.add(resource);

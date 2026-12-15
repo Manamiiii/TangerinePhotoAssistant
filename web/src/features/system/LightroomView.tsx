@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { usePageResource } from "../../usePageResource";
 import { formatBytes, numberFormat } from "../../formatters";
 
 export type LightroomStatus = {
@@ -39,15 +40,21 @@ export type LightroomManifest = {
 
 export type LightroomManifestScope = "picked" | "rated" | "album" | "all";
 
-export function LightroomView({ status, manifest, capabilities, albums, generateManifest }: {
-  status: LightroomStatus | null;
+export function LightroomView({ revision, manifest, capabilities, albums, generateManifest }: {
+  revision: string;
   manifest: LightroomManifest | null;
   capabilities: { library_root: string; workspace_root: string } | null;
   albums: Array<{ id: number; name: string }>;
   generateManifest: (scope: LightroomManifestScope, albumId?: number) => void;
 }) {
   const [scope, setScope] = useState<LightroomManifestScope>("picked");
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const fail = useCallback((_url: string, message: string | null) => setError(message), []);
+  const [status] = usePageResource<LightroomStatus>("/api/lightroom/status", true, revision + ":" + attempt, fail);
   const [albumId, setAlbumId] = useState("");
+  if (error) return <p role="alert">{error} <button onClick={() => setAttempt(n => n + 1)}>重试预检</button></p>;
+  if (!status) return <p role="status">正在检查 Lightroom 配置…</p>;
   return <>
     <section className="structure-hero lightroom-hero">
       <div><span className="section-kicker">Lightroom Classic</span><h2>后期准备清单</h2><p>按明确范围汇总路径、评级、相似组结论和相册信息；只生成报告，不导入或写入照片。</p><div className="manifest-scope-controls"><label>清单范围<select value={scope} onChange={(event) => setScope(event.target.value as LightroomManifestScope)}><option value="picked">相似组人工保留</option><option value="rated">已有评级</option><option value="album">指定相册</option><option value="all">全部照片及状态</option></select></label>{scope === "album" && <label>相册<select value={albumId} onChange={(event) => setAlbumId(event.target.value)}><option value="">选择相册</option>{albums.map((album) => <option key={album.id} value={album.id}>{album.name}</option>)}</select></label>}<button className="primary-action" disabled={scope === "album" && !albumId} onClick={() => generateManifest(scope, albumId ? Number(albumId) : undefined)}><span>生成准备清单</span><b>→</b></button></div></div>
