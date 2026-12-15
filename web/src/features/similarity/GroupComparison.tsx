@@ -11,11 +11,15 @@ export function bySharpness(left: GroupCapture, right: GroupCapture) {
     || left.sequence_index - right.sequence_index;
 }
 
+export function cameraLabel(item: GroupCapture) {
+  return [item.camera_model, item.captured_at?.slice(11, 19)].filter(Boolean).join(" · ");
+}
+
 function asPhoto(item: GroupCapture): ComparePhoto {
   const score = item.sharpness_score == null ? "未检测" : item.sharpness_score.toFixed(1);
   const status = item.user_pick ? "已保留" : item.user_reject ? "已排除" : item.auto_pick ? "技术推荐" : "";
   return { id: item.capture_id, stem: item.stem,
-    info: ["全图清晰度 " + score, formatExposure(item.exposure_time), "ISO " + (item.iso ?? "—"),
+    info: [cameraLabel(item), "全图清晰度 " + score, formatExposure(item.exposure_time), "ISO " + (item.iso ?? "—"),
       item.user_rating ? item.user_rating + "★" : "", status].filter(Boolean).join(" · ") };
 }
 
@@ -65,7 +69,8 @@ export function GroupComparison({ group, saveReview }: {
             <label>{label === "A" ? "A 基准" : "B 候选"}
               <select aria-label={label + " 对比照片"} value={current.capture_id} onChange={event => update(Number(event.target.value))}>
                 {items.map(item => <option key={item.capture_id} value={item.capture_id} disabled={item === other}>
-                  {item.stem}{item.sharpness_score != null ? " · 清晰度 " + item.sharpness_score.toFixed(1) : ""}
+                  {item.stem}{cameraLabel(item) && " · " + cameraLabel(item)}
+                  {item.sharpness_score != null ? " · 清晰度 " + item.sharpness_score.toFixed(1) : ""}
                   {item.user_pick ? " · 已保留" : item.user_reject ? " · 已排除" : item.auto_pick ? " · 技术推荐" : ""}
                 </option>)}
               </select>

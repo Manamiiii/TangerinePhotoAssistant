@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha1
@@ -379,6 +380,11 @@ def _stem_sequence(stem: str) -> tuple[str, int, int] | None:
     return stem[:match.start()].casefold(), int(digits), len(digits)
 
 
+def camera_clock(value: str) -> datetime:
+    # Cameras at one event may differ in whether they record a UTC offset.
+    return datetime.fromisoformat(value).replace(tzinfo=None)
+
+
 def _can_join_burst(
     previous: CaptureRecord,
     current: CaptureRecord,
@@ -386,13 +392,19 @@ def _can_join_burst(
 ) -> bool:
     if previous.captured_at is None or current.captured_at is None:
         return False
-    delta = (
-        datetime.fromisoformat(current.captured_at) - datetime.fromisoformat(previous.captured_at)
-    ).total_seconds()
+    if previous.captured_at[:10] != current.captured_at[:10]:
+        return False
+    delta = (camera_clock(current.captured_at) - camera_clock(previous.captured_at)).total_seconds()
     if delta < 0 or delta > gap_seconds:
         return False
-    previous_sequence = _stem_sequence(previous.stem)
-    current_sequence = _stem_sequence(current.stem)
+    if previous.camera_model != current.camera_model:
+        return bool(previous.camera_model and current.camera_model)
+    return consecutive_stems(previous.stem, current.stem)
+
+
+def consecutive_stems(previous: str, current: str) -> bool:
+    previous_sequence = _stem_sequence(previous)
+    current_sequence = _stem_sequence(current)
     if previous_sequence is None or current_sequence is None:
         return False
     previous_prefix, previous_number, previous_width = previous_sequence
@@ -405,9 +417,35 @@ def _can_join_burst(
     return previous_number == rollover and current_number in {0, 1}
 
 
-def rebuild_bursts(connection: sqlite3.Connection, gap_seconds: float) -> dict[str, int]:
+BurstPlan = list[tuple[int, str | None, list[CaptureRecord]]]
+MULTI_CAMERA = "multi_camera_time:"
+
+
+def simultaneous_edges(models: list[str | None], times: list[datetime], gap_seconds: float) -> set[int]:
+    """Mark boundaries spanned by a pair of different cameras in one day.
+
+    A1, A9, B1 can all be simultaneous despite the gap in A's file numbers.
+    Check the nearest other model on either side in two linear passes.
+    """
+    edges = set()
+    if len(set(models)) < 2:
+        return edges
+    for direction in (1, -1):
+        other = None
+        start = 1 if direction == 1 else len(models) - 2
+        stop = len(models) if direction == 1 else -1
+        for i in range(start, stop, direction):
+            previous = i - direction
+            if models[i] != models[previous]:
+                other = previous
+            if other is not None and abs((times[i] - times[other]).total_seconds()) <= gap_seconds:
+                edges.add(max(i, previous))
+    return edges
+
+
+def plan_bursts(connection: sqlite3.Connection, gap_seconds: float) -> BurstPlan:
     events = connection.execute("SELECT id FROM events ORDER BY id").fetchall()
-    burst_groups: list[tuple[int, str, list[CaptureRecord]]] = []
+    burst_groups: BurstPlan = []
 
     for event in events:
         rows = connection.execute(
@@ -425,47 +463,58 @@ def rebuild_bursts(connection: sqlite3.Connection, gap_seconds: float) -> dict[s
             """,
             (event["id"],),
         ).fetchall()
-        by_camera: dict[str, list[CaptureRecord]] = defaultdict(list)
+        timelines: dict[tuple[str, bool], list[CaptureRecord]] = defaultdict(list)
         for row in rows:
-            camera = row["camera_model"] or "未知相机"
-            by_camera[camera].append(
+            camera = (row["camera_model"] or "").strip() or None
+            timelines[row["captured_at"][:10], bool(camera)].append(
                 CaptureRecord(
                     id=row["id"],
                     parent_relative=row["parent_relative"],
                     stem=row["stem"],
                     captured_at=row["captured_at"],
-                    camera_model=row["camera_model"],
+                    camera_model=camera,
                 )
             )
 
-        for camera, captures in by_camera.items():
-            current_group: list[CaptureRecord] = []
-            for capture in captures:
-                if current_group and not _can_join_burst(
-                    current_group[-1], capture, gap_seconds
-                ):
-                    if len(current_group) >= 2:
-                        burst_groups.append((event["id"], camera, current_group))
-                    current_group = []
-                current_group.append(capture)
-            if len(current_group) >= 2:
-                burst_groups.append((event["id"], camera, current_group))
+        for captures in timelines.values():
+            captures.sort(key=lambda c: (camera_clock(c.captured_at or ""), c.stem, c.id))
+            edges = simultaneous_edges(
+                [c.camera_model for c in captures],
+                [camera_clock(c.captured_at or "") for c in captures], gap_seconds,
+            )
+            start = 0
+            for i in range(1, len(captures) + 1):
+                if i < len(captures) and (i in edges or _can_join_burst(
+                    captures[i - 1], captures[i], gap_seconds
+                )):
+                    continue
+                if i - start >= 2:
+                    group = captures[start:i]
+                    models = {capture.camera_model or "未知相机" for capture in group}
+                    burst_groups.append((event["id"], models.pop() if len(models) == 1 else None, group))
+                start = i
+    return burst_groups
 
+
+def rebuild_bursts(connection: sqlite3.Connection, gap_seconds: float) -> dict[str, int]:
+    return publish_bursts(connection, plan_bursts(connection, gap_seconds), gap_seconds)
+
+
+def publish_bursts(
+    connection: sqlite3.Connection, burst_groups: BurstPlan, gap_seconds: float,
+) -> dict[str, int]:
     existing_rows = connection.execute(
         "SELECT id, event_id, burst_key, camera_model FROM bursts"
     ).fetchall()
-    existing_members = {
-        row["id"]: {
-            item[0]
-            for item in connection.execute(
-                "SELECT capture_id FROM burst_captures WHERE burst_id=?", (row["id"],)
-            )
-        }
-        for row in existing_rows
-    }
+    existing_members: dict[int, set[int]] = defaultdict(set)
+    memberships: dict[int, set[int]] = defaultdict(set)
+    for burst_id, capture_id in connection.execute("SELECT burst_id, capture_id FROM burst_captures"):
+        existing_members[burst_id].add(capture_id)
+        memberships[capture_id].add(burst_id)
+    existing_by_id = {row["id"]: row for row in existing_rows}
     existing_by_key = {row["burst_key"]: row for row in existing_rows}
     used_burst_ids: set[int] = set()
-    with transaction(connection):
+    with nullcontext() if connection.in_transaction else transaction(connection):
         marker = uuid4().hex
         connection.execute(
             "UPDATE bursts SET burst_key=? || ':' || id", (f"rebuild:{marker}",)
@@ -474,17 +523,14 @@ def rebuild_bursts(connection: sqlite3.Connection, gap_seconds: float) -> dict[s
             start = captures[0].captured_at
             end = captures[-1].captured_at
             assert start is not None and end is not None
-            identity = f"{event_id}:{camera}:{captures[0].id}:{captures[-1].id}"
+            method = f"{MULTI_CAMERA}{gap_seconds}" if camera is None else "metadata_time_sequence"
+            identity = f"{event_id}:{camera or MULTI_CAMERA}:{captures[0].id}:{captures[-1].id}"
             burst_key = sha1(identity.encode("utf-8")).hexdigest()
             capture_ids = {capture.id for capture in captures}
             existing = existing_by_key.get(burst_key)
             if existing is None or existing["id"] in used_burst_ids:
-                candidates = [
-                    row for row in existing_rows
-                    if row["id"] not in used_burst_ids
-                    and row["event_id"] == event_id
-                    and (row["camera_model"] or "未知相机") == camera
-                ]
+                overlapping = {b for c in capture_ids for b in memberships.get(c, ())}
+                candidates = [existing_by_id[b] for b in sorted(overlapping - used_burst_ids)]
                 scored = [
                     (
                         len(capture_ids & existing_members[row["id"]])
@@ -492,6 +538,8 @@ def rebuild_bursts(connection: sqlite3.Connection, gap_seconds: float) -> dict[s
                         row,
                     )
                     for row in candidates
+                    if row["event_id"] == event_id
+                    and (row["camera_model"] == camera or camera is None or row["camera_model"] is None)
                 ]
                 best = max(scored, key=lambda item: item[0], default=(0.0, None))
                 existing = best[1] if best[0] >= 0.5 else None
@@ -500,9 +548,9 @@ def rebuild_bursts(connection: sqlite3.Connection, gap_seconds: float) -> dict[s
                 connection.execute(
                     """UPDATE bursts SET event_id=?, burst_key=?, start_at=?, end_at=?,
                            capture_count=?, camera_model=?,
-                           grouping_method='metadata_time_sequence', status='candidate'
+                           grouping_method=?, status='candidate'
                        WHERE id=?""",
-                    (event_id, burst_key, start, end, len(captures), camera, burst_id),
+                    (event_id, burst_key, start, end, len(captures), camera, method, burst_id),
                 )
                 connection.execute("DELETE FROM burst_captures WHERE burst_id=?", (burst_id,))
             else:
@@ -511,13 +559,13 @@ def rebuild_bursts(connection: sqlite3.Connection, gap_seconds: float) -> dict[s
                     INSERT INTO bursts(
                         event_id, burst_key, start_at, end_at, capture_count,
                         camera_model, grouping_method, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'metadata_time_sequence', 'candidate')
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'candidate')
                     """,
-                    (event_id, burst_key, start, end, len(captures), camera),
+                    (event_id, burst_key, start, end, len(captures), camera, method),
                 )
                 burst_id = int(cursor.lastrowid)
             used_burst_ids.add(burst_id)
-            start_time = datetime.fromisoformat(start)
+            start_time = camera_clock(start)
             connection.executemany(
                 """
                 INSERT INTO burst_captures(
@@ -531,7 +579,7 @@ def rebuild_bursts(connection: sqlite3.Connection, gap_seconds: float) -> dict[s
                         index,
                         int(
                             (
-                                datetime.fromisoformat(capture.captured_at or start) - start_time
+                                camera_clock(capture.captured_at or start) - start_time
                             ).total_seconds()
                             * 1000
                         ),

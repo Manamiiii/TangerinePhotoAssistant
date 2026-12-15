@@ -180,6 +180,7 @@ def visual(config_path: Path, limit: int | None) -> int:
     try:
         result = analyze_visuals(
             connection,
+            burst_time_gap_seconds=settings.burst_time_gap_seconds,
             progress=lambda stage, current, total: print(
                 f"{stage}: {current:,} / {total:,}"
             ),

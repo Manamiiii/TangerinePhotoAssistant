@@ -24,6 +24,18 @@ const key = async (key: string, target: EventTarget = document) => {
 };
 const side = (label: string) => host.querySelector<HTMLSelectElement>('[aria-label="' + label + ' 对比照片"]')!;
 
+it("distinguishes matching filenames from two cameras by model and shooting time", async () => {
+  const data = group([1, 2]);
+  Object.assign(data.items[0], { stem: "DSC1", camera_model: "Camera A", captured_at: "2026-12-10T09:12:14+08:00" });
+  Object.assign(data.items[1], { stem: "DSC1", camera_model: "Camera B", captured_at: "2026-12-10T09:12:16" });
+  await act(() => root.render(<GroupComparison group={data} />));
+  await click("双图对比");
+  expect(side("A").selectedOptions[0].textContent).toContain("DSC1 · Camera A · 09:12:14");
+  expect(side("B").selectedOptions[0].textContent).toContain("DSC1 · Camera B · 09:12:16");
+  await click("交换 A/B");
+  expect(side("A").selectedOptions[0].textContent).toContain("Camera B");
+});
+
 it("pins the reference, preserves zoom and switches the visible candidate without changing reviews", async () => {
   const save = vi.fn();
   const data = group([1, 2, 3, 4]);

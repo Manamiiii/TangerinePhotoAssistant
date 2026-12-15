@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -15,6 +16,15 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .database import transaction
 from .inventory import utc_now
+from .quality import rebuild_group_recommendations
+from .structure import (
+    MULTI_CAMERA,
+    camera_clock,
+    consecutive_stems,
+    plan_bursts,
+    publish_bursts,
+    simultaneous_edges,
+)
 
 Progress = Callable[[str, int, int], None]
 
@@ -150,19 +160,25 @@ def build_visual_fingerprints(
     limit: int | None = None,
     exiftool: Path | None = None,
     metadata_batch_size: int = 64,
+    *,
+    candidate_ids: list[int] | None = None,
 ) -> dict[str, int]:
-    params: list[int] = []
+    params: list[int | str] = []
+    candidates = "burst_captures"
+    if candidate_ids is not None:
+        candidates = "(SELECT value AS capture_id FROM json_each(?))"
+        params.append(json.dumps(candidate_ids))
     limit_sql = ""
     if limit is not None:
         limit_sql = " LIMIT ?"
         params.append(limit)
     rows = connection.execute(
-        """
+        f"""
         SELECT DISTINCT c.id AS capture_id, f.id AS file_id, f.path, f.size_bytes,
                f.modified_ns, vf.source_file_id, vf.size_bytes AS cached_size,
                vf.modified_ns AS cached_modified, vf.dhash64, vf.error
         FROM captures c
-        JOIN burst_captures bc ON bc.capture_id = c.id
+        JOIN {candidates} bc ON bc.capture_id = c.id
         JOIN capture_files cf ON cf.capture_id = c.id AND cf.role = 'jpeg'
             AND cf.file_id = (
                 SELECT MIN(cf2.file_id) FROM capture_files cf2
@@ -266,6 +282,33 @@ def build_visual_fingerprints(
             "fingerprints_cached": cached, "fingerprint_errors": errors}
 
 
+def _multi_camera_edges(captures: list[sqlite3.Row], overrides: dict) -> set[int]:
+    method = captures[0]["grouping_method"]
+    if not method.startswith(MULTI_CAMERA) or not all(r["captured_at"] for r in captures):
+        return set()
+    gap = float(method.removeprefix(MULTI_CAMERA))
+    edges = set()
+    start = 0
+    # Manual boundaries and missing fingerprints also stop time-based links.
+    for i in range(len(captures) + 1):
+        if i < len(captures):
+            row = captures[i]
+            override = overrides.get(row["capture_id"])
+            skip = row["dhash64"] is None or bool(
+                override and (override["manual_group_key"] or override["action"] == "exclude")
+            )
+            if not skip and not override:
+                continue
+        block = captures[start:i]
+        edges.update(start + pos for pos in simultaneous_edges(
+            [r["camera_model"] for r in block],
+            [camera_clock(r["captured_at"]) for r in block], gap,
+        ))
+        if i < len(captures):
+            start = i + int(skip)
+    return edges
+
+
 def rebuild_similarity_groups(
     connection: sqlite3.Connection,
     max_hamming: int = 14,
@@ -274,8 +317,14 @@ def rebuild_similarity_groups(
     rows = connection.execute(
         """
         SELECT bc.burst_id, bc.capture_id, bc.sequence_index, vf.dhash64,
-               vf.mean_r, vf.mean_g, vf.mean_b
+               vf.mean_r, vf.mean_g, vf.mean_b, b.grouping_method, c.captured_at, c.stem,
+               CASE WHEN b.camera_model IS NULL THEN (
+                   SELECT TRIM(MAX(f.camera_model)) FROM capture_files cf
+                   JOIN files f ON f.id=cf.file_id WHERE cf.capture_id=bc.capture_id
+               ) ELSE b.camera_model END AS camera_model
         FROM burst_captures bc
+        JOIN bursts b ON b.id=bc.burst_id
+        JOIN captures c ON c.id=bc.capture_id
         LEFT JOIN visual_fingerprints vf ON vf.capture_id = bc.capture_id
         ORDER BY bc.burst_id, bc.sequence_index
         """
@@ -295,6 +344,7 @@ def rebuild_similarity_groups(
     groups: list[tuple[int, list[tuple[sqlite3.Row, int | None]], int]] = []
     manual_groups: dict[tuple[int, str], list[sqlite3.Row]] = defaultdict(list)
     for burst_id, captures in by_burst.items():
+        time_edges = _multi_camera_edges(captures, overrides)
         segment: list[tuple[sqlite3.Row, int | None]] = []
         max_seen = 0
         def finish_segment(burst_id: int = burst_id) -> None:
@@ -303,7 +353,7 @@ def rebuild_similarity_groups(
                 groups.append((burst_id, segment, max_seen))
             segment, max_seen = [], 0
 
-        for row in captures:
+        for index, row in enumerate(captures):
             override = overrides.get(row["capture_id"])
             if override is not None and override["manual_group_key"]:
                 finish_segment()
@@ -328,6 +378,11 @@ def rebuild_similarity_groups(
                     for channel in ("mean_r", "mean_g", "mean_b")
                 )
                 similar = distance <= max_hamming and color_distance <= max_color_distance
+                if row["grouping_method"].startswith(MULTI_CAMERA):
+                    similar = index in time_edges or (
+                        similar and previous["camera_model"] == row["camera_model"]
+                        and consecutive_stems(previous["stem"], row["stem"])
+                    )
             if not similar:
                 finish_segment()
                 distance = None
@@ -349,11 +404,13 @@ def rebuild_similarity_groups(
             segment.append((row, distance))
         groups.append((burst_id, segment, max_seen))
 
-    with transaction(connection):
+    with nullcontext() if connection.in_transaction else transaction(connection):
         connection.execute("DELETE FROM similarity_group_captures")
         connection.execute("DELETE FROM similarity_groups")
         for ordinal, (burst_id, segment, max_seen) in enumerate(groups):
             key = f"burst:{burst_id}:visual:{ordinal}"
+            if len({row["camera_model"] for row, _ in segment}) > 1:
+                key += ":multi"
             cursor = connection.execute(
                 """
                 INSERT INTO similarity_groups(
@@ -384,12 +441,21 @@ def analyze_visuals(
     limit: int | None = None,
     exiftool: Path | None = None,
     metadata_batch_size: int = 64,
+    burst_time_gap_seconds: float = 3.0,
 ) -> dict[str, int]:
     result = find_exact_duplicates(connection, progress)
+    plan = plan_bursts(connection, burst_time_gap_seconds) if limit is None else None
     result.update(build_visual_fingerprints(
         connection, progress, limit, exiftool=exiftool,
         metadata_batch_size=metadata_batch_size,
+        candidate_ids=[c.id for _, _, group in plan for c in group] if plan is not None else None,
     ))
-    if limit is None:
-        result.update(rebuild_similarity_groups(connection))
+    if plan is not None:
+        # Keep existing groups intact until all fingerprint work has finished.
+        with transaction(connection):
+            if plan != plan_bursts(connection, burst_time_gap_seconds):
+                raise RuntimeError("分析期间相册或照片信息已变化，请重新更新相似分组")
+            result.update(publish_bursts(connection, plan, burst_time_gap_seconds))
+            result.update(rebuild_similarity_groups(connection))
+            result.update(rebuild_group_recommendations(connection))
     return result

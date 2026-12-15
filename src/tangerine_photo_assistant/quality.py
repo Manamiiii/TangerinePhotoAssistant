@@ -6,6 +6,7 @@ import math
 import sqlite3
 import subprocess
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
@@ -190,7 +191,7 @@ def rebuild_group_recommendations(connection: sqlite3.Connection) -> dict[str, i
     ).fetchall()
     picks = 0
     ranked = 0
-    with transaction(connection):
+    with nullcontext() if connection.in_transaction else transaction(connection):
         connection.execute("UPDATE capture_reviews SET auto_pick = 0, similarity_rank = NULL")
         for group in groups:
             rows = connection.execute(
@@ -198,7 +199,7 @@ def rebuild_group_recommendations(connection: sqlite3.Connection) -> dict[str, i
                 SELECT sgc.capture_id, qm.technical_score
                 FROM similarity_group_captures sgc
                 LEFT JOIN quality_metrics qm ON qm.capture_id = sgc.capture_id
-                WHERE sgc.group_id = ? AND qm.error IS NULL
+                WHERE sgc.group_id = ? AND qm.error IS NULL AND qm.technical_score IS NOT NULL
                 ORDER BY qm.technical_score DESC, sgc.sequence_index
                 """,
                 (group["id"],),

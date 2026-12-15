@@ -59,7 +59,7 @@ def _eligible_rows(
                 ON qm.capture_id=c.id AND qm.error IS NULL
               LEFT JOIN capture_reviews cr ON cr.capture_id=c.id
               LEFT JOIN similarity_group_overrides sgo ON sgo.capture_id=c.id
-             WHERE 1=1 {extra_where}
+             WHERE sg.group_key NOT LIKE '%:multi' {extra_where}
              GROUP BY sg.id
             HAVING pick_count=0 AND reject_count<sg.capture_count
                AND auto_pick_count=1 AND analyzed_count=sg.capture_count

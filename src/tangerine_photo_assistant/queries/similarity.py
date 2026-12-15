@@ -32,6 +32,7 @@ def query_similarity_groups(
         facts_cte = """
             WITH group_facts AS (
                 SELECT sg.id, sg.capture_count, sg.max_adjacent_hamming,
+                       sg.group_key LIKE '%:multi' AS multi_camera,
                        b.start_at, b.end_at, e.id AS event_id,
                        e.proposed_name AS event_name, e.category,
                        ROUND(AVG(qm.technical_score), 1) AS average_score,
@@ -82,6 +83,7 @@ def query_similarity_groups(
             "adjusted": adjusted_condition,
         }.get(review_filter, "1=1")
         confidence_case = """CASE
+            WHEN multi_camera THEN 'low'
             WHEN auto_pick_count=1 AND analyzed_count=capture_count
              AND recommended_reject=0 AND override_count=0
              AND max_adjacent_hamming<=8

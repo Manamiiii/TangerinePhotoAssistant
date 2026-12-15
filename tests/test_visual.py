@@ -1,15 +1,27 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from PIL import Image
 
 from tangerine_photo_assistant.database import connect
+from tangerine_photo_assistant.grouping import (
+    restore_similarity_grouping,
+    save_manual_similarity_grouping,
+    set_similarity_override,
+)
 from tangerine_photo_assistant.inventory import scan_library
 from tangerine_photo_assistant.pairing import rebuild_captures
+from tangerine_photo_assistant.queries.similarity import (
+    query_similarity_group,
+    query_similarity_groups,
+)
 from tangerine_photo_assistant.settings import Settings
-from tangerine_photo_assistant.structure import rebuild_structure
+from tangerine_photo_assistant.similarity_batch import low_risk_preview
+from tangerine_photo_assistant.structure import plan_bursts, rebuild_structure
 from tangerine_photo_assistant.visual import (
+    analyze_visuals,
     build_visual_fingerprints,
     find_exact_duplicates,
     fingerprint_image,
@@ -47,6 +59,143 @@ def save_image(path: Path, color: tuple[int, int, int], accent: int = 0) -> None
 
 
 class VisualAnalysisTests(unittest.TestCase):
+    def _catalog(self, rows):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        settings = settings_for(Path(temp.name))
+        db = connect(settings.database_path)
+        self.addCleanup(db.close)
+        for album, stem, camera, timestamp in rows:
+            folder = settings.originals / "MyPhoto" / "风光" / ("2026.8.6_" + album)
+            folder.mkdir(parents=True, exist_ok=True)
+            save_image(folder / (stem + ".JPG"), (20, 25, 30) if camera == "A" else (160, 180, 200))
+        scan_library(db, settings)
+        for _, stem, camera, timestamp in rows:
+            db.execute(
+                "UPDATE files SET captured_at=?, camera_model=? WHERE stem=?",
+                (timestamp, camera, stem),
+            )
+        db.commit()
+        rebuild_captures(db)
+        rebuild_structure(db, 3.0)
+        return settings, db
+
+    def test_full_visual_refresh_joins_existing_camera_sequences_and_preserves_edits(self):
+        settings, db = self._catalog([
+            ("航展", "DSC001", "A", "2026-08-06T09:00:00+08:00"),
+            ("航展", "DSC002", "A", "2026-08-06T09:00:02+08:00"),
+            ("航展", "IMG70", "B", "2026-08-06T09:00:01"),
+            ("航展", "IMG71", "B", "2026-08-06T09:00:03"),
+        ])
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM bursts").fetchone()[0], 1)
+        # Simulate a catalog last analyzed with two separate bursts.
+        with patch("tangerine_photo_assistant.visual.plan_bursts") as plan:
+            event, _, captures = plan_bursts(db, 3.0)[0]
+            plan.return_value = [(event, "A", captures[::2]), (event, "B", captures[1::2])]
+            self.assertEqual(analyze_visuals(db)["similarity_groups"], 2)
+        self.assertEqual(analyze_visuals(db, limit=1)["fingerprints_considered"], 1)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM bursts").fetchone()[0], 2)
+        result = analyze_visuals(db)
+        self.assertEqual(result["captures_in_similarity_groups"], 4)
+        self.assertEqual(result["recommended_picks"], 0)
+        group = query_similarity_groups(settings.database_path, 20, 0)["items"][0]
+        self.assertEqual(group["multi_camera"], 1)
+        items = query_similarity_group(settings.database_path, group["id"])["items"]
+        self.assertEqual([i["camera_model"] for i in items], ["A", "B", "A", "B"])
+        ids = [i["capture_id"] for i in items]
+        self.assertEqual([r[0] for r in db.execute(
+            "SELECT offset_ms FROM burst_captures ORDER BY sequence_index"
+        )], [0, 1000, 2000, 3000])
+        db.execute("""INSERT INTO capture_reviews(capture_id, user_rating, user_pick, updated_at)
+                      VALUES (?, 5, 1, 'now')""", (ids[0],))
+        db.commit()
+        save_manual_similarity_grouping(db, group["id"], [ids[:2]], ids[2:])
+        self.assertEqual(analyze_visuals(db)["captures_in_similarity_groups"], 2)
+        self.assertEqual([r[0] for r in db.execute(
+            "SELECT capture_id FROM similarity_group_captures ORDER BY sequence_index"
+        )], ids[:2])
+        restore_similarity_grouping(db, ids[0])
+        self.assertEqual(analyze_visuals(db)["captures_in_similarity_groups"], 4)
+        self.assertEqual(tuple(db.execute(
+            "SELECT user_rating,user_pick FROM capture_reviews WHERE capture_id=?", (ids[0],)
+        ).fetchone()), (5, 1))
+        set_similarity_override(db, ids[2], "split_before")
+        self.assertEqual(analyze_visuals(db)["similarity_groups"], 2)
+        self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_cross_camera_time_boundaries_and_unknown_models(self):
+        _, db = self._catalog([
+            ("航展", "left", "A", "2026-08-06T09:00:00"),
+            ("航展", "right", "B", "2026-08-06T09:00:03"),
+            ("航展", "late", "A", "2026-08-06T09:00:06.001"),
+            ("航展", "unknown", None, "2026-08-06T09:00:06.001"),
+            ("另场", "different", "B", "2026-08-06T09:00:06.001"),
+            ("航展", "midnight", "A", "2026-08-06T23:59:59"),
+            ("航展", "tomorrow", "B", "2026-08-07T00:00:00"),
+            ("航展", "A01", "A", "2026-08-07T10:00:00"),
+            ("航展", "A04", "A", "2026-08-07T10:00:01"),
+        ])
+        self.assertEqual(analyze_visuals(db)["captures_in_similarity_groups"], 2)
+        self.assertEqual([r[0] for r in db.execute(
+            """SELECT stem FROM captures JOIN burst_captures ON capture_id=id ORDER BY sequence_index"""
+        )], ["left", "right"])
+        self.assertEqual(analyze_visuals(db, burst_time_gap_seconds=2)["candidate_bursts"], 0)
+
+    def test_simultaneous_shots_span_number_gaps_but_do_not_force_same_camera_tail(self):
+        _, db = self._catalog([
+            ("航展", "A01", "A", "2026-08-06T09:00:00"),
+            ("航展", "A08", "A", "2026-08-06T09:00:00"),
+            ("航展", "B01", "B", "2026-08-06T09:00:00"),
+            ("航展", "B09", "B", "2026-08-06T09:00:01"),
+            ("航展", "B10", "B", "2026-08-06T09:00:04"),
+        ])
+        build_visual_fingerprints(db)
+        db.execute("""UPDATE visual_fingerprints SET mean_r=0, mean_g=0, mean_b=0
+                      WHERE capture_id=(SELECT id FROM captures WHERE stem='B10')""")
+        db.commit()
+        self.assertEqual(rebuild_similarity_groups(db)["captures_in_similarity_groups"], 4)
+        db.execute("""UPDATE visual_fingerprints SET dhash64=NULL
+                      WHERE capture_id=(SELECT id FROM captures WHERE stem='B01')""")
+        db.commit()
+        self.assertEqual(rebuild_similarity_groups(db)["captures_in_similarity_groups"], 0)
+
+    def test_failed_publication_preserves_old_groups_and_multicam_is_not_auto_picked(self):
+        settings, db = self._catalog([
+            ("航展", "A01", "A", "2026-08-06T09:00:00"),
+            ("航展", "B01", "B", "2026-08-06T09:00:02"),
+        ])
+        db.execute("""INSERT INTO quality_metrics(capture_id,source_file_id,algorithm_version,
+                      technical_score,issue_json,size_bytes,modified_ns,computed_at)
+                      SELECT capture_id,file_id,'test',100-10*capture_id,'[]',1,1,'now'
+                      FROM capture_files""")
+        db.commit()
+        analyze_visuals(db)
+        db.execute("UPDATE similarity_groups SET max_adjacent_hamming=0")
+        db.commit()
+        self.assertEqual(query_similarity_groups(settings.database_path, 20, 0)["items"][0][
+            "confidence_level"
+        ], "low")
+        self.assertEqual(low_risk_preview(db)["group_count"], 0)
+        with patch("tangerine_photo_assistant.visual.rebuild_similarity_groups",
+                   side_effect=RuntimeError("interrupted")), self.assertRaisesRegex(RuntimeError, "interrupted"):
+            analyze_visuals(db, burst_time_gap_seconds=1)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM burst_captures").fetchone()[0], 2)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM similarity_group_captures").fetchone()[0], 2)
+
+    def test_new_unpaired_camera_shots_are_discovered_without_reimport(self):
+        _, db = self._catalog([
+            ("航展", "left", "A", "2026-08-06T09:00:00.125"),
+            ("航展", "right", "B", "2026-08-06T09:00:00.625"),
+        ])
+        db.execute("DELETE FROM bursts")
+        db.commit()
+        self.assertEqual(analyze_visuals(db, limit=1)["fingerprints_considered"], 0)
+        self.assertEqual(analyze_visuals(db, burst_time_gap_seconds=0.49)["candidate_bursts"], 0)
+        result = analyze_visuals(db, burst_time_gap_seconds=0.5)
+        self.assertEqual(result["fingerprints_updated"], 2)
+        self.assertEqual(result["similarity_groups"], 1)
+        self.assertEqual(db.execute("SELECT MAX(offset_ms) FROM burst_captures").fetchone()[0], 500)
+
     def test_fingerprint_is_stable_and_distinguishes_changed_composition(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

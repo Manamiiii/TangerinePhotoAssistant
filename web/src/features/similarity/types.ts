@@ -1,5 +1,6 @@
 export type SimilarityGroupItem = {
   id: number;
+  multi_camera?: number;
   capture_count: number;
   max_adjacent_hamming: number;
   start_at: string;

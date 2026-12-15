@@ -966,6 +966,7 @@ class ScanTaskManager(ImportTaskMixin):
 
             result = analyze_visuals(
                 connection, progress=update,
+                burst_time_gap_seconds=self.settings.burst_time_gap_seconds,
                 exiftool=self.settings.find_exiftool(),
                 metadata_batch_size=self.settings.metadata_batch_size,
             )
