@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getJson, libraryCapturesUrl, exportDeveloped } from "../../api";
 import { defaultLibraryQuery } from "../../navigationState";
-import { confirmLeave, useUnsavedChanges } from "../../unsavedChanges";
+import { RawBatch, useRawBatch, type Entry } from "./RawBatch";
+import { Histogram } from "./Histogram";
+import { confirmLeaveExcept, useUnsavedChanges } from "../../unsavedChanges";
 import { LibraryThumbnail } from "../library/LibraryThumbnail";
 import type { LibraryCapturesResponse, LibraryFilters } from "../library/types";
 import { RawDevelopmentPanel, names, engines, preferenceKey, type Engine, type RawView, type Version } from "../details/RawDevelopmentPanel";
@@ -42,6 +44,7 @@ function Stage({ image, view }: { image: string; view: RawView | null }) {
   const [zoom, setZoom] = useState(1);
   const [position, setPosition] = useState([50, 50]);
   const [failed, setFailed] = useState<string[]>([]);
+  const [loaded, setLoaded] = useState<HTMLImageElement | null>(null);
   const main = view ?? { url: image, label: "图库 JPG" };
   const second = view?.other ?? { url: image, label: "图库 JPG" };
   const dual = compare && !!view;
@@ -55,17 +58,18 @@ function Stage({ image, view }: { image: string; view: RawView | null }) {
     </div>
     <div className="dev-canvas">
       {(dual ? [main, second] : [main]).map(({ url, label }) =>
-        <figure key={url} onPointerMove={e => {
+        <figure key={(url === main.url ? "main:" : "other:") + url} onPointerMove={e => {
           if (zoom === 1) return;
           const box = e.currentTarget.getBoundingClientRect();
           setPosition([(e.clientX - box.left) / box.width * 100, (e.clientY - box.top) / box.height * 100]);
         }}>
           {failed.includes(url) ? <span role="alert">图像不可用，请刷新后重试</span> :
-            <img draggable={false} alt={label} src={url} onError={() => setFailed(old => [...old, url])}
+            <img draggable={false} onLoad={event => { if (url === main.url) setLoaded(event.currentTarget); }} alt={label} src={url} onError={() => setFailed(old => [...old, url])}
               style={{ transform: "scale(" + zoom + ")", transformOrigin: position.join("% ") + "%" }} />}
           <figcaption>{label}</figcaption>
         </figure>)}
     </div>
+    <Histogram image={loaded?.getAttribute("src") === main.url ? loaded : null} label={main.label} />
   </div>;
 }
 
@@ -143,7 +147,11 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
   const [choice, setChoice] = useState<Tool | null>(null);
   const [preview, setPreview] = useState<RawView | null>(null);
   const [restore, setRestore] = useState<Version | null>(null);
-  const [busy, setBusy] = useState(false);
+  const batch = useRawBatch();
+  const [rendering, setBusy] = useState(false);
+  const busy = rendering || batch.busy;
+  const [focus, setFocus] = useState<Entry | null>(null);
+  const [sequence, setSequence] = useState(0);
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState(0);
   const [retry, setRetry] = useState(0);
@@ -156,17 +164,25 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
     : preferredEngine ?? (preferred ? "jpg" : available[0] ?? "jpg");
   const pageSize = 12;
   const url = libraryCapturesUrl({ ...defaultLibraryQuery, ...query, pageSize, sort: "rating" }, offset)
-    + (query.paired ? "&paired_only=true" : "");
+    + "&development=true" + (query.paired ? "&paired_only=true" : "");
   // A rating change in the detail panel can reorder the strip while a draft is open.
   const page = useRead<LibraryCapturesResponse>(url, revision + ":" + retry, editing || busy);
   const items = page.data?.items ?? [];
-  const photo = items.find(p => p.id === chosen) ?? items[0];
+  const photo = focus?.photo ?? items.find(p => p.id === chosen) ?? items[0];
   const current = photo?.id;
   const paired = photo?.pairing_status === "paired";
-  function select(id: number | null, next = offset, values = query) {
-    if (busy || !confirmLeave()) return;
-    setEditing(false); setRestore(null); setPreview(null); setChosen(id); setQuery(values); setOffset(next);
+  const queued = batch.targets.find(e => e.photo.id === current && e.photo.raw_key === photo?.raw_key);
+  function select(id: number | null, next = offset, values = query, entry?: Entry) {
+    if (busy || !confirmLeaveExcept(batch.retained)) return;
+    setSequence(n => n + 1);
+    setFocus(entry ?? null);
+    if (entry?.draft) setChoice(entry.draft.engine);
+    setEditing(false); setRestore(entry?.version ?? null); setPreview(null); setChosen(id); setQuery(values); setOffset(next);
   }
+  function openEntry(entry: Entry) {
+    select(entry.photo.id, offset, query, entry);
+  }
+  const pairs = items.filter(item => item.raw_key);
   const filter = (value: Partial<typeof query>) => select(null, 0, { ...query, ...value });
   return <div className="development">
     <section className="panel dev-editor">
@@ -187,6 +203,8 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
         <button disabled={!offset} onClick={() => select(null, offset - pageSize)}>上一页</button>
         <button disabled={offset + pageSize >= (page.data?.count ?? 0)} onClick={() => select(null, offset + pageSize)}>下一页</button>
       </fieldset>
+      <RawBatch batch={batch} open={openEntry} available={available} disabled={busy}
+        editing={editing && !!queued} refresh={() => setSaved(n => n + 1)} />
       <div className="dev-layout">
         {photo ? <Stage key={photo.id} image={"/api/thumbnails/" + photo.id + "?size=1280"}
           view={preview?.id === photo.id && tool !== "jpg" && paired ? preview : null} /> :
@@ -195,7 +213,7 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
             <p role="status">正在读取照片…</p>}</div>}
         <aside className="dev-controls">
           <div className="dev-toolbar"><strong>{photo?.stem ?? "后期工具"}</strong>
-            {photo && <button disabled={busy} onClick={() => openCapture(photo.id, items.map(p => p.id), "analyze")}>详情与 JPG 方案</button>}
+            {photo && <button disabled={busy} onClick={() => openCapture(photo.id, focus ? [photo.id] : items.map(p => p.id), "analyze")}>详情与 JPG 方案</button>}
           </div>
           <div className="dev-tools" role="group" aria-label="工作台工具">
             {(["jpg", ...engines] as Tool[]).map(key => <button key={key} aria-pressed={key === tool}
@@ -211,15 +229,28 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
           {engineStatus.data && !available.length && <p>两款工具均可选。可在 config.toml 的 [tools] 中配置 darktable_mcp 或 alcedo_cli，重启后生效。</p>}
           {tool === "jpg" ? <p>当前使用图库 JPG。通过「详情与 JPG 方案」可预览调整并保存参数，无需安装外部软件。</p>
             : photo && !paired && <p>需要一组明确配对的 JPG 与 RAW。可勾选「仅 JPG + RAW」筛选。</p>}
-          {photo && paired && <RawDevelopmentPanel key={photo.id} id={photo.id} stem={photo.stem} count={1} show={setPreview}
-            bench={{ available, tool, restore, setBusy, setEditing, saved: () => { setSaved(n => n + 1); setGallery(true); } }} />}
+          {photo && paired && <RawDevelopmentPanel key={photo.id + ":" + sequence} id={photo.id} stem={photo.stem} count={1} show={setPreview}
+            bench={{ available, tool, restore, setBusy, setEditing, blocked: batch.busy,
+              source: photo.raw_key, draft: focus?.draft, targets: batch.targets.length, queued: !!queued,
+              stage: (draft, single) => batch.stage(photo.id, draft, single), saved: () => { setSaved(n => n + 1); setGallery(true); } }} />}
         </aside>
       </div>
-      <div className="dev-strip">{items.map(item => <button key={item.id} disabled={busy}
-        aria-pressed={item.id === current} onClick={() => { if (item.id !== current) select(item.id); }}>
+      {!!pairs.length && !!available.length && <div className="dev-toolbar raw-select">
+        <button disabled={busy} onClick={() => batch.add(pairs)}>选中本页配对照片</button>
+        <span>勾选缩略图加入批次，最多 20 张。可在右侧套用当前参数。</span>
+      </div>}
+      <div className="dev-strip">{items.map(item => {
+        const entry = batch.entries.find(e => e.photo.id === item.id);
+        return <div className="dev-frame" key={item.id}>
+        <button disabled={busy}
+        aria-pressed={item.id === current} onClick={() => { if (item.id !== current) entry?.draft ? openEntry(entry) : select(item.id); }}>
         <LibraryThumbnail src={item.thumbnail_url} alt={item.stem} />
         <span>{item.stem}</span><small>{item.user_pick ? "保留 · " : ""}{item.user_rating ? item.user_rating + "★ · " : ""}{item.pairing_status === "paired" ? "RAW" : "JPG"}</small>
-      </button>)}</div>
+      </button>
+        {item.raw_key && !!available.length && <input type="checkbox" aria-label={"加入批次 " + item.stem}
+          checked={!!entry} disabled={busy} onChange={() => entry ? batch.remove(item.id) : batch.add([item])} />}
+        </div>;
+      })}</div>
       {page.error && <div role="alert">{photo && "刷新照片失败，当前保留上次结果。"}
         <button disabled={editing || busy} onClick={() => setRetry(retry + 1)}>重试读取照片</button></div>}
     </section>
@@ -227,7 +258,7 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
       <summary>已保存作品与版本 <small>查看历史 · 单张或批量下载</small></summary>
       {gallery && <Gallery key={String(current) + "-" + saved} current={paired ? current : undefined}
         available={available} busy={busy} restore={item => {
-          if (!confirmLeave()) return;
+          if (!confirmLeaveExcept(batch.retained)) return;
           setChoice(item.recipe.engine); setRestore({ ...item });
         }} />}
     </details>

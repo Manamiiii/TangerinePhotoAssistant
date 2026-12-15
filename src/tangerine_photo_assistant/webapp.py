@@ -2087,6 +2087,7 @@ def create_app(
         collection_id: int | None = Query(default=None, ge=1),
         unassigned: bool = False,
         paired_only: bool = False,
+        development: bool = False,
         category: str | None = Query(default=None, max_length=40),
         camera_model: str | None = Query(default=None, max_length=200),
         lens_model: str | None = Query(default=None, max_length=240),
@@ -2107,7 +2108,7 @@ def create_app(
         collapse_groups: bool = False,
     ) -> dict[str, Any]:
         try:
-            return _query_library_captures(
+            page = _query_library_captures(
                 settings, limit, offset, album_id=album_id, category=category,
                 collection_id=collection_id,
                 camera_model=camera_model, lens_model=lens_model, rating=rating,
@@ -2121,6 +2122,14 @@ def create_app(
                 unassigned_only=unassigned,
                 paired_only=paired_only,
             )
+            if development:
+                pairs = [item for item in page["items"] if item["pairing_status"] == "paired"]
+                keys = developed.source_keys(settings, [item["id"] for item in pairs])
+                for item in pairs:
+                    entry = keys.get(item["id"])
+                    if entry and entry[0] == item["stem"]:
+                        item["raw_key"] = entry[1]
+            return page
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -2989,8 +2998,11 @@ def create_app(
     def render_raw(
         capture_id: Annotated[int, Query(gt=0)], request: DevelopRequest,
         save_version: Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")] = None,
+        source_key: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
     ) -> Response:
         try:
+            if source_key:
+                developed.check_source(settings, capture_id, source_key)
             if save_version:
                 version = developed.save_version(settings, capture_id, save_version, request)
                 return JSONResponse(version.model_dump(mode="json"), status_code=201)

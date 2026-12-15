@@ -6,12 +6,12 @@ export function createUnsavedRegistry() {
     set(key: object, dirty: boolean, saving: boolean) { entries.set(key, { dirty, saving }); },
     remove(key: object) { entries.delete(key); },
     hasChanges() { return [...entries.values()].some((entry) => entry.dirty || entry.saving); },
-    canLeave(confirm: (message: string) => boolean, notify: (message: string) => void) {
+    canLeave(confirm: (message: string) => boolean, notify: (message: string) => void, retained?: object) {
       if ([...entries.values()].some((entry) => entry.saving)) {
         notify("正在保存，请等待保存结束后再离开。");
         return false;
       }
-      return ![...entries.values()].some((entry) => entry.dirty)
+      return ![...entries].some(([key, entry]) => key !== retained && entry.dirty)
         || confirm("还有未保存的修改，确定放弃并离开吗？");
     },
   };
@@ -19,6 +19,8 @@ export function createUnsavedRegistry() {
 
 const registry = createUnsavedRegistry();
 export const confirmLeave = () => registry.canLeave((message) => window.confirm(message), (message) => window.alert(message));
+export const confirmLeaveExcept = (retained: object) =>
+  registry.canLeave((message) => window.confirm(message), (message) => window.alert(message), retained);
 
 export function useUnsavedChanges(dirty: boolean, saving = false) {
   const key = useRef({});
@@ -33,4 +35,5 @@ export function useUnsavedChanges(dirty: boolean, saving = false) {
     window.addEventListener("beforeunload", beforeUnload);
     return () => { registry.remove(id); window.removeEventListener("beforeunload", beforeUnload); };
   }, [dirty, saving]);
+  return key.current;
 }

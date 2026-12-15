@@ -4,6 +4,7 @@ export type PhotoInboxStatus = { path: string; exists: boolean; can_open: boolea
 
 export type LibraryCapture = {
   id: number;
+  raw_key?: string;
   stem: string;
   captured_at: string | null;
   pairing_status: string;

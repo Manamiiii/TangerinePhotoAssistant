@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import uuid4
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import connect_readonly
@@ -34,6 +34,73 @@ class DevelopRequest(BaseModel):
     shadows: int = Field(default=0, ge=-80, le=80)
     saturation: int = Field(default=0, ge=-50, le=50)
     sharpness: int = Field(default=0, ge=0, le=100)
+    warmth: int = Field(default=0, ge=-100, le=100)
+    tint: int = Field(default=0, ge=-100, le=100)
+    denoise: int = Field(default=0, ge=0, le=100)
+    recovery: int = Field(default=0, ge=0, le=100)
+    crop_left: int = Field(default=0, ge=0, le=45)
+    crop_top: int = Field(default=0, ge=0, le=45)
+    crop_right: int = Field(default=0, ge=0, le=45)
+    crop_bottom: int = Field(default=0, ge=0, le=45)
+
+    @property
+    def headroom(self) -> float:
+        return min(self.recovery / 100, self.exposure + 3)
+
+
+def _shoulder(stops: float) -> list[int]:
+    # Approximate sRGB. Restore low/middle values after reducing engine exposure,
+    # joining a monotone shoulder with matching slope and a fixed white point.
+    gain = 2 ** stops
+    knee = .35 / gain
+    slope = gain * (1 - knee) / .65
+    table = []
+    for i in range(256):
+        v = i / 255
+        linear = v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+        y = gain * linear
+        if linear > knee:
+            t = (linear - knee) / (1 - knee)
+            y = .35 + .65 * slope * t / (1 + (slope - 1) * t)
+        encoded = 12.92 * y if y <= .0031308 else 1.055 * y ** (1 / 2.4) - .055
+        table.append(round(255 * encoded))
+    return table
+
+
+def _finish(image: Image.Image, req: DevelopRequest) -> Image.Image:
+    """Apply relative adjustments consistently to either renderer's RGB output."""
+    w, h = image.size
+    if any((req.crop_left, req.crop_top, req.crop_right, req.crop_bottom)):
+        image = image.crop((
+            w * req.crop_left // 100, h * req.crop_top // 100,
+            w - w * req.crop_right // 100, h - h * req.crop_bottom // 100,
+        ))
+    image = image.convert("RGB")
+    if req.headroom:
+        image = image.point(_shoulder(req.headroom) * 3)
+    if req.denoise:
+        # Smooth low-contrast areas, retaining edges and more luma than chroma.
+        y, cb, cr = image.convert("YCbCr").split()
+        strength = req.denoise / 100
+        low = y.filter(ImageFilter.GaussianBlur(1.2))
+        mask = ImageChops.difference(y, low).point(
+            lambda d: round(210 * strength * max(0, 1 - d / (8 + strength * 28)))
+        )
+        blur = ImageFilter.GaussianBlur(1.8)
+        image = Image.merge("YCbCr", (
+            Image.composite(low, y, mask),
+            Image.blend(cb, cb.filter(blur), strength),
+            Image.blend(cr, cr.filter(blur), strength),
+        )).convert("RGB")
+    if req.warmth or req.tint:
+        # Relative white balance with a soft shoulder. Preserve black and white.
+        warm, tint = req.warmth / 100, req.tint / 100
+        offsets = (.48 * warm + .18 * tint, -.32 * tint, -.48 * warm + .18 * tint)
+        image = image.point([
+            round(i + delta * i * (1 - i / 255))
+            for delta in offsets for i in range(256)
+        ])
+    return image
 
 
 class DevelopmentError(Exception):
@@ -166,7 +233,7 @@ def _alcedo(program: Path, source: Path, req: DevelopRequest) -> bytes:
         item, = call("library.list")["items"]
         eid = item["element_id"]
         call("editor.open", element_id=eid)
-        values = req.model_dump(exclude={"engine", "output", "sharpness"})
+        values = req.model_dump(include={"exposure", "contrast", "shadows", "highlights", "saturation"})
         values.update(sharpen=req.sharpness, sharpen_radius=1.25, sharpen_edge_masking=62)
         applied = call("editor.batch_set", changes=[
             {"field": key, "value": value} for key, value in values.items()
@@ -222,12 +289,13 @@ def develop(settings: Settings, capture_id: int, request: DevelopRequest) -> byt
             if _source(settings, capture_id) != source or copy.stat().st_size != source.stat().st_size:
                 raise DevelopmentError("RAW 文件已变化，请重新扫描后再试")
             renderer = _darktable if request.engine == "darktable" else _alcedo
-            pixels = renderer(program, copy, request)
+            engine_request = request.model_copy(update={"exposure": request.exposure - request.headroom})
+            pixels = renderer(program, copy, engine_request)
             with Image.open(BytesIO(pixels), formats=["PNG"]) as image:
                 if request.output == "preview":
                     image.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
                 result = BytesIO()
-                image.convert("RGB").save(result, format="JPEG", quality=96, subsampling=0)
+                _finish(image, request).save(result, format="JPEG", quality=96, subsampling=0)
                 return result.getvalue()
     except subprocess.TimeoutExpired as exc:
         raise DevelopmentError("显影超时，未自动重试，请核对程序状态") from exc

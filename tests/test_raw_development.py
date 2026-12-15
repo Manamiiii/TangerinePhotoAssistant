@@ -158,6 +158,67 @@ class RawTests(unittest.TestCase):
             self.assertEqual(paired["count"], 1)
             self.assertEqual(paired["items"][0]["stem"], "test")
 
+    def test_workbench_rejects_a_reindexed_batch_item_before_render(self):
+        Image.new("RGB", (24, 32)).save(self.photos / "test.jpg")
+        self.scan()
+        with TestClient(create_app(self.config), base_url="http://localhost") as client:
+            session = client.get("/api/session").json()
+            headers = {session["header"]: session["token"]}
+            url = "/api/library/captures?development=true"
+            item = client.get(url).json()["items"][0]
+            key = item["raw_key"]
+            self.assertEqual(len(key), 64)
+            body = self.request.model_dump() | {
+                "output": "full", "crop_left": 25, "crop_bottom": 25,
+                "tint": 20, "warmth": -40, "denoise": 60,
+            }
+            endpoint = f"/api/exports/raw-development?capture_id={item['id']}&source_key={key}"
+            with patch.object(raw, "_darktable", return_value=png()) as render:
+                result = client.post(endpoint + "&save_version=" + "a"*32, headers=headers, json=body)
+                self.assertEqual(result.status_code, 201)
+                self.assertEqual(result.json()["source_key"], key)
+                self.assertEqual(result.json()["recipe"], body)
+                saved = client.get("/api/developed/" + "a"*32)
+                self.assertEqual(Image.open(BytesIO(saved.content)).size, (36, 24))
+                self.source.write_bytes(b"another file")
+                self.scan()
+                self.assertNotEqual(client.get(url).json()["items"][0]["raw_key"], key)
+                failed = client.post(endpoint + "&save_version=" + "b"*32, headers=headers, json=body)
+                self.assertEqual(failed.status_code, 422)
+                self.assertEqual(client.get("/api/developed").json()["count"], 1)
+                render.assert_called_once()
+
+    def test_refinements_are_optional_bounded_and_preserve_edges(self):
+        image = Image.new("RGB", (32, 16), (120, 120, 120))
+        self.assertEqual(raw._finish(image, self.request).tobytes(), image.tobytes())
+        warm = raw._finish(image, self.request.model_copy(update={"warmth": 60}))
+        r, g, b = warm.getpixel((3, 3))
+        self.assertGreater(r, g)
+        self.assertGreater(g, b)
+        tint = raw._finish(image, self.request.model_copy(update={"tint": 80}))
+        self.assertLess(tint.getpixel((3, 3))[1], 120)
+        image.paste("white", (16, 0, 32, 16))
+        image.putpixel((4, 4), (132, 132, 132))
+        clean = raw._finish(image, self.request.model_copy(update={"denoise": 100}))
+        self.assertLess(clean.getpixel((4, 4))[0], 132)
+        self.assertGreater(clean.getpixel((16, 4))[0], 250)
+        for field, value in [("denoise", 101), ("tint", -101), ("warmth", True), ("crop_top", 46)]:
+            with self.assertRaises(ValueError):
+                raw.DevelopRequest(engine="alcedo", exposure=0, **{field: value})
+
+    def test_headroom_reduces_engine_exposure_but_keeps_the_original_recipe(self):
+        for engine in ("darktable", "alcedo"):
+            req = raw.DevelopRequest(engine=engine, exposure=.5, recovery=75)
+            with patch.object(raw, "_" + engine, return_value=png()) as render:
+                raw.develop(self.settings, 1, req)
+                self.assertEqual(render.call_args.args[-1].exposure, -.25)
+                self.assertEqual(req.exposure, .5)
+        self.assertEqual(raw.DevelopRequest(engine="alcedo", exposure=-3, recovery=100).headroom, 0)
+        table = raw._shoulder(1)
+        self.assertEqual(table, sorted(table))
+        self.assertEqual((table[0], table[-1]), (0, 255))
+        self.assertTrue(128 < table[128] < table[210] < 255)
+
     def test_delayed_cleanup_does_not_repeat_development(self):
         locked = PermissionError("temporary handle")
         locked.winerror = 32

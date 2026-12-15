@@ -1,0 +1,139 @@
+import { useEffect, useRef, useState } from "react";
+import { exportDeveloped } from "../../api";
+import { useUnsavedChanges } from "../../unsavedChanges";
+import { noCrop, type Draft } from "../details/RawAdjustments";
+import { names, saveRaw, type Engine, type Version } from "../details/RawDevelopmentPanel";
+import type { LibraryCapture } from "../library/types";
+
+export type Entry = { photo: LibraryCapture; draft?: Draft; version?: Version; issue?: string };
+const limit = 20;
+const editable = (item: Entry) => !item.version && !item.issue;
+const pending = (item: Entry) => editable(item) && !!item.draft;
+
+export function useRawBatch() {
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [active, setActive] = useState<number | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [packing, setPacking] = useState(false);
+  const [bundle, setBundle] = useState("");
+  const [message, setMessage] = useState("");
+  const [copyCrop, setCopyCrop] = useState(false);
+  const lock = useRef(false);
+  const stop = useRef(false);
+  const mounted = useRef(true);
+  const busy = active !== null || packing;
+  const ready = entries.filter(pending);
+  const finished = entries.flatMap(item => item.version ? [item.version.id] : []);
+  const retained = useUnsavedChanges(entries.some(e => e.draft && !e.version), busy);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; stop.current = true; };
+  }, []);
+  useEffect(() => () => { if (bundle) URL.revokeObjectURL(bundle); }, [bundle]);
+
+  function update(next: Entry[]) {
+    setEntries(next); setMessage(""); setBundle("");
+  }
+  function add(items: LibraryCapture[]) {
+    const extra = items.filter(p => p.raw_key && !entries.some(e => e.photo.id === p.id));
+    if (entries.length + extra.length > limit) {
+      setMessage("每批最多 20 张，请单独勾选或先完成当前批次。"); return;
+    }
+    update([...entries, ...extra.map(photo => ({ photo }))]);
+  }
+  function remove(id?: number) {
+    const affected = entries.filter(e => id === undefined || e.photo.id === id);
+    if (affected.some(e => e.draft && !e.version) && !window.confirm("移除所选草稿？已保存的版本会保留。")) return;
+    update(entries.filter(e => !affected.includes(e)));
+  }
+  function stage(current: number, draft: Draft, single: boolean) {
+    const affected = entries.filter(e => editable(e) && (!single || e.photo.id === current));
+    if (!affected.length) return false;
+    if (!single && affected.some(pending) && !window.confirm("用当前参数替换所选照片的草稿？已保存版本不受影响。")) return false;
+    update(entries.map(e => {
+      if (!affected.includes(e)) return e;
+      const { crop_top, crop_left, crop_right, crop_bottom } = e.draft?.parameters ?? noCrop;
+      const parameters = single || copyCrop || e.photo.id === current ? draft.parameters
+        : { ...draft.parameters, crop_top, crop_left, crop_right, crop_bottom };
+      return { ...e, draft: { engine: draft.engine, parameters } };
+    }));
+    setMessage("已暂存 " + affected.length + " 张。点击批次中的照片可微调，尚未生成成片。");
+    return affected.some(e => e.photo.id === current);
+  }
+  async function run(refresh: () => void) {
+    if (lock.current || !ready.length || !window.confirm(
+      "将按各张草稿逐张显影并在工作区新增 " + ready.length + " 个 JPEG 版本及参数。未套用的照片会跳过。继续？"
+    )) return;
+    lock.current = true; stop.current = false; setStopping(false); setMessage(""); setBundle("");
+    let count = 0;
+    try {
+      for (const { photo, draft } of ready) {
+        if (stop.current || !mounted.current || !draft) break;
+        setActive(photo.id);
+        try {
+          const key = crypto.randomUUID().replaceAll("-", "");
+          const version = await saveRaw(photo.id, key, draft, photo.raw_key);
+          if (version.id !== key || version.capture_id !== photo.id || version.recipe.engine !== draft.engine)
+            throw new Error("返回的版本与请求不符");
+          setEntries(old => old.map(e => e.photo.id === photo.id ? { ...e, version } : e));
+          count++;
+        } catch (reason) {
+          const issue = (reason as Error).message;
+          setEntries(old => old.map(e => e.photo.id === photo.id ? { ...e, issue } : e));
+          setMessage(photo.stem + " 未确认完成，已暂停。请先核对作品历史，继续时会跳过这张。");
+          return;
+        }
+      }
+      setMessage((count === ready.length ? "本轮完成" : "已停止") + "，新增 " + count + " 个版本。");
+    } finally {
+      lock.current = false;
+      if (mounted.current) {
+        setActive(null); setStopping(false);
+        if (count) refresh();
+      }
+    }
+  }
+  async function pack() {
+    if (lock.current) return;
+    lock.current = true; setPacking(true); setMessage(""); setBundle("");
+    try {
+      const zip = await exportDeveloped(finished);
+      if (mounted.current) setBundle(URL.createObjectURL(zip));
+    } catch (error) { setMessage((error as Error).message); }
+    finally { lock.current = false; setPacking(false); }
+  }
+  return { entries, retained, active, busy, stopping, packing, copyCrop, setCopyCrop, message, bundle,
+    targets: entries.filter(editable), ready, finished, add, remove, stage, run, pack,
+    stop() { stop.current = true; setStopping(true); } };
+}
+
+export function RawBatch({ batch: b, open, available, disabled, editing, refresh }: {
+  batch: ReturnType<typeof useRawBatch>; open: (item: Entry) => void; available: Engine[];
+  disabled: boolean; editing: boolean; refresh: () => void;
+}) {
+  if (!b.entries.length && !b.message) return null;
+  const missing = b.ready.some(e => e.draft && !available.includes(e.draft.engine));
+  return <section className="raw-batch" aria-label="批量显影">
+    <div className="dev-toolbar">
+      <strong>本批 {b.entries.length} / 20</strong>
+      <span>待生成 {b.ready.length} · 已保存 {b.finished.length}</span>
+      <label><input type="checkbox" disabled={disabled} checked={b.copyCrop}
+        onChange={e => b.setCopyCrop(e.target.checked)} /> 套用时同步裁剪</label>
+      {b.active !== null ? <button disabled={b.stopping} onClick={b.stop}>{b.stopping ? "正在收尾…" : "本张完成后停止"}</button>
+        : <button disabled={disabled || !b.ready.length || missing || editing} onClick={() => void b.run(refresh)}>批量生成并保存 · {b.ready.length}</button>}
+      {!!b.finished.length && <button disabled={disabled} onClick={() => void b.pack()}>{b.packing ? "打包中…" : "打包本批成片"}</button>}
+      {b.bundle && <a href={b.bundle} download="developed-batch.zip">下载本批 ZIP</a>}
+      <button disabled={disabled} onClick={() => b.remove()}>清空批次</button>
+    </div>
+    <div className="raw-queue">{b.entries.map(item => <div key={item.photo.id}>
+      <button disabled={disabled || (!!item.draft && !available.includes(item.draft.engine))}
+        onClick={() => open(item)}>{item.photo.stem} · {item.draft ? names[item.draft.engine] + " " : ""}
+        {item.version ? "已保存" : item.issue ? "待核对" : item.photo.id === b.active ? "生成中…" : item.draft ? "微调" : "待套用"}</button>
+      <button disabled={disabled} aria-label={"移除 " + item.photo.stem} onClick={() => b.remove(item.photo.id)}>×</button>
+    </div>)}</div>
+    {b.entries.filter(e => e.issue).map(e => <p role="alert" key={e.photo.id}>{e.photo.stem} · {e.issue}，请在作品历史核对后再决定是否重新加入。</p>)}
+    <p role="status">{b.message || "选择工具并套用参数，跨页保留本批草稿。离开工作台会清除未生成的草稿。"}</p>
+    {editing && <p>当前参数已改动，请先套用、更新本张草稿或还原参数。</p>}
+    {missing && <p role="alert">草稿所用的程序不可用，请检查配置。</p>}
+  </section>;
+}

@@ -54,8 +54,12 @@ export async function getJson<T>(url: string, options?: RequestInit): Promise<T>
   return (await request(url, options)).json() as Promise<T>;
 }
 
-export async function developRaw(captureId: number, body: object): Promise<Blob> {
-  const response = await request(`/api/exports/raw-development?capture_id=${captureId}`, {
+export function rawUrl(captureId: number, source?: string) {
+  return `/api/exports/raw-development?capture_id=${captureId}` + (source ? "&source_key=" + source : "");
+}
+
+export async function developRaw(captureId: number, body: object, source?: string): Promise<Blob> {
+  const response = await request(rawUrl(captureId, source), {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   if (response.headers.get("content-type") !== "image/jpeg") throw new Error("未收到 JPEG，请检查服务版本");

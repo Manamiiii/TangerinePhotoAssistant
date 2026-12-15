@@ -54,17 +54,34 @@ def _file(root: Path, key: str, ext: str) -> Path:
     return path
 
 
-def _identity(settings: Settings, capture_id: int) -> tuple[str, str]:
+def source_keys(settings: Settings, ids: list[int]) -> dict[int, tuple[str, str]]:
+    """Bind a workbench selection to the indexed RAW, including across page changes."""
+    if not ids:
+        return {}
     with closing(connect_readonly(settings.database_path)) as db:
         rows = db.execute(
-            """SELECT c.stem, f.id, f.size_bytes, f.modified_ns FROM captures c
+            f"""SELECT c.id, c.stem, f.id, f.size_bytes, f.modified_ns FROM captures c
                JOIN capture_files cf ON cf.capture_id=c.id
                JOIN files f ON f.id=cf.file_id
-               WHERE c.id=? AND cf.role='raw' AND f.present=1 LIMIT 2""", (capture_id,),
+               WHERE c.id IN ({','.join('?' for _ in ids)}) AND cf.role='raw'
+               AND f.present=1 AND f.media_kind='raw' GROUP BY c.id HAVING COUNT(*)=1""", ids,
         ).fetchall()
-    if len(rows) != 1:
+    return {
+        row[0]: (row[1], hashlib.sha256(json.dumps(row[1:]).encode()).hexdigest())
+        for row in rows
+    }
+
+
+def _identity(settings: Settings, capture_id: int) -> tuple[str, str]:
+    entry = source_keys(settings, [capture_id]).get(capture_id)
+    if not entry:
         raise DevelopmentError("需要唯一的 RAW 文件")
-    return rows[0]["stem"], hashlib.sha256(json.dumps(list(rows[0])).encode()).hexdigest()
+    return entry
+
+
+def check_source(settings: Settings, capture_id: int, expected: str) -> None:
+    if _identity(settings, capture_id)[1] != expected:
+        raise DevelopmentError("所选 RAW 已变化，请刷新并重新选片")
 
 
 def save_version(settings: Settings, capture_id: int, key: str, recipe: DevelopRequest) -> SavedVersion:

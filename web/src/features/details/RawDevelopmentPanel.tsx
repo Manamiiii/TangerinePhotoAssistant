@@ -1,26 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { developRaw, getJson } from "../../api";
+import { Adjustments, initial, Presets, same, type Draft, type Parameters } from "./RawAdjustments";
+import { developRaw, getJson, rawUrl } from "../../api";
 import { useUnsavedChanges } from "../../unsavedChanges";
 
 export const names = { darktable: "darktable", alcedo: "Alcedo Studio" };
 export type Engine = keyof typeof names;
 export const engines: Engine[] = ["darktable", "alcedo"];
 export const preferenceKey = "tangerine-development-tool";
-const controls = [
-  ["exposure", "曝光", -3, 3, .1], ["contrast", "对比度", -50, 50, 1],
-  ["highlights", "高光", -80, 80, 1], ["shadows", "阴影", -80, 80, 1],
-  ["saturation", "饱和度", -50, 50, 1], ["sharpness", "锐化", 0, 100, 1],
-] as const;
-const initial = {
-  darktable: { exposure: .5, contrast: 0, highlights: 0, shadows: 0, saturation: 0, sharpness: 0 },
-  alcedo: { exposure: 1.5, contrast: 0, highlights: 0, shadows: 0, saturation: 15, sharpness: 0 },
-};
 type Output = "preview" | "full";
-type Result = { url: string; output: Output; parameters: typeof initial.darktable };
+type Result = { url: string; output: Output; parameters: Parameters };
 export type RawView = { id: number; url: string; label: string; other?: { url: string; label: string } };
 export type Version = { id: string; stem: string; capture_id: number; created_at: string;
   recipe: Result["parameters"] & { engine: Engine; output: "full" } };
+export function saveRaw(id: number, key: string, draft: Draft, source?: string) {
+  return getJson<Version>(rawUrl(id, source) + "&save_version=" + key, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ engine: draft.engine, output: "full", ...draft.parameters }),
+  });
+}
 type Bench = {
+  source?: string; draft?: Draft; blocked: boolean;
+  targets: number; queued: boolean; stage: (draft: Draft, single: boolean) => boolean;
   available: Engine[]; tool: Engine | "jpg"; restore: Version | null;
   saved: () => void; setBusy: (busy: boolean) => void;
   setEditing: (editing: boolean) => void;
@@ -36,8 +36,9 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
   const available = bench?.available ?? detected;
   const [selected, setEngine] = useState<Engine>("darktable");
   const engine = bench && bench.tool !== "jpg" ? bench.tool : selected;
-  const [settings, setSettings] = useState(initial);
-  const [baseline, setBaseline] = useState(initial);
+  const draft = bench?.draft;
+  const [settings, setSettings] = useState(() => draft ? { ...initial, [draft.engine]: draft.parameters } : initial);
+  const [baseline, setBaseline] = useState(settings);
   const [results, setResults] = useState<Partial<Record<Engine, Result>>>({});
   const [original, setOriginal] = useState(false);
   const [busy, setBusy] = useState<Output | null>(null);
@@ -47,19 +48,20 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
   const alive = useRef(true);
   const parameters = settings[engine];
   const result = results[engine];
-  const stale = result && JSON.stringify(parameters) !== JSON.stringify(result.parameters);
-  const dirty = JSON.stringify(baseline) !== JSON.stringify(settings);
+  const stale = result && !same(parameters, result.parameters);
+  const dirty = engines.some(key => !same(baseline[key], settings[key]));
   useUnsavedChanges(dirty, !!busy);
   const setEditing = bench?.setEditing;
   useEffect(() => { setEditing?.(dirty); }, [dirty, setEditing]);
   const otherEngine = engine === "darktable" ? "alcedo" : "darktable";
   const other = results[otherEngine];
-  const otherStale = other && JSON.stringify(settings[otherEngine]) !== JSON.stringify(other.parameters);
+  const otherStale = other && !same(settings[otherEngine], other.parameters);
   useEffect(() => { setOriginal(false); setError(""); }, [engine]);
   const restore = bench?.restore;
   useEffect(() => {
     if (!restore || restore.capture_id !== id) return;
-    const { engine: key, output, ...parameters } = restore.recipe;
+    const { engine: key, output, ...values } = restore.recipe;
+    const parameters = { ...initial[key], ...values };
     const previous = results[key]?.url;
     if (previous && urls.current.delete(previous)) URL.revokeObjectURL(previous);
     setSettings(current => ({ ...current, [key]: parameters }));
@@ -102,7 +104,7 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
   }, [id, engine, open, original, result, show, stale, other, otherEngine, otherStale]);
 
   async function render(output: Output, save = false) {
-    if (lock.current || !available?.includes(engine)) return;
+    if (lock.current || bench?.blocked || !available?.includes(engine)) return;
     lock.current = true;
     bench?.setBusy(true);
     setBusy(output);
@@ -112,15 +114,13 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
       let url: string;
       if (save) {
         const key = crypto.randomUUID().replaceAll("-", "");
-        const record = await getJson<Version>(`/api/exports/raw-development?capture_id=${id}&save_version=${key}`, {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-        });
+        const record = await saveRaw(id, key, { engine, parameters }, bench?.source);
         if (!alive.current) return;
         url = "/api/developed/" + record.id;
         setBaseline(current => ({ ...current, [engine]: parameters }));
         bench?.saved();
       } else {
-        const blob = await developRaw(id, body);
+        const blob = bench?.source ? await developRaw(id, body, bench.source) : await developRaw(id, body);
         if (!alive.current) return;
         url = URL.createObjectURL(blob);
         urls.current.add(url);
@@ -142,6 +142,14 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
     }
   }
 
+  function change(value: Parameters) {
+    setSettings({ ...settings, [engine]: value });
+  }
+  function stage(single: boolean) {
+    if (bench?.stage({ engine, parameters }, single)) {
+      setBaseline(current => ({ ...current, [engine]: parameters }));
+    }
+  }
   const panel = open && <div className="edit-recipe-panel">
       {count !== 1 ? <small>同组有多份 RAW，请先确认配对。</small> : <>
         {!available && !error && <small role="status">检查本机显影程序…</small>}
@@ -150,26 +158,25 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
           可在 config.toml 的 [tools] 中填写 {engines.filter(key => !available.includes(key)).map(key => key === "darktable" ? "darktable_mcp" : "alcedo_cli").join("、")} 的程序绝对路径后重启。原有 JPG 预览可独立使用。
         </small>}
         {!!available?.length && <>
-          <fieldset disabled={!!busy}>
+          <fieldset disabled={!!busy || bench?.blocked}>
             {!bench && <div className="raw-engines" role="group" aria-label="显影工具">
               {engines.map(key => <button key={key} disabled={!available.includes(key)}
                 aria-pressed={key === engine} onClick={() => { setEngine(key); setOriginal(false); setError(""); }}>
                 {names[key]}
               </button>)}
             </div>}
-            <div className="edit-parameter-grid">{controls.map(([key, label, min, max, step]) =>
-              <label key={key}><span>{label}<b>{parameters[key]}{key === "exposure" ? " EV" : ""}</b></span>
-                <input type="range" aria-label={"RAW " + label} min={min} max={max} step={step}
-                  value={parameters[key]} onChange={event => setSettings({ ...settings, [engine]: {
-                    ...parameters, [key]: Number(event.target.value),
-                  } })} />
-              </label>)}</div>
+            {bench && <Presets key={engine} engine={engine} value={parameters} change={change} />}
+            <Adjustments value={parameters} change={change} />
             <div className="edit-recipe-actions">
               <button onClick={() => setSettings({ ...settings, [engine]: initial[engine] })}>重置参数</button>
               <button className="primary" onClick={() => void render("preview")}>生成预览</button>
               <button onClick={() => void render("full")}>生成全尺寸 JPEG</button>
-              {bench && <button onClick={() => void render("full", true)}>生成并保存版本</button>}
+              {bench && !bench.queued && <button onClick={() => void render("full", true)}>生成并保存版本</button>}
             </div>
+            {bench && bench.targets > 0 && <div className="edit-recipe-actions">
+              <button onClick={() => stage(false)}>套用到所选 · {bench.targets}</button>
+              {bench.queued && <button onClick={() => stage(true)}>更新本张草稿</button>}
+            </div>}
           </fieldset>
           {busy && <small role="status">{names[engine]} 正在显影，首次启动可能需要几分钟…</small>}
           {stale && <small>参数已更改，当前结果尚未更新。</small>}
@@ -177,7 +184,7 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
             <button onClick={() => setOriginal(!original)}>{original ? "查看显影结果" : "查看图库预览"}</button>
             {result.output === "full" && !stale && <a href={result.url} download={stem + "-" + engine + ".jpg"}>下载 JPEG</a>}
           </div>}
-          <small>仅处理临时 RAW 副本，不启用 AI 降噪。{bench ? "保存版本会把全尺寸 JPEG 与参数写入工作区。切换照片将清除临时结果。" : "切换照片或关闭详情会清除临时结果。请先下载需要的成片。"}</small>
+          <small>仅处理临时 RAW 副本，不启用 AI 降噪。{bench?.queued ? "已加入批次。更新本张草稿后，在批次栏统一生成并保存。" : bench ? "保存版本会把 JPEG 与参数写入工作区。切换照片将清除临时结果。" : "切换照片或关闭详情会清除临时结果。请先下载需要的成片。"}</small>
         </>}
       </>}
       {error && <small role="alert">{error}</small>}

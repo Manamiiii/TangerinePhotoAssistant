@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getJson, developRaw, exportDeveloped } from "../../api";
 import { preferenceKey } from "../details/RawDevelopmentPanel";
 import { LightroomView } from "./LightroomView";
+import { luminance } from "./Histogram";
 import { DevelopmentView } from "./DevelopmentView";
 
 vi.mock("../../api", async importOriginal => ({
@@ -16,13 +17,16 @@ let host: HTMLDivElement;
 const openCapture = vi.fn();
 const button = (name: string) => [...host.querySelectorAll("button")].find(b => b.textContent === name)!;
 async function click(name: string) { await act(() => button(name).click()); }
-async function mount(engines: string[]) {
-  vi.mocked(getJson).mockImplementation(async url => {
+async function mount(engines: string[], batch = false) {
+  vi.mocked(getJson).mockImplementation(async (url, opts) => {
     if (url === "/api/raw-engines") return { engines };
     if (url.startsWith("/api/library/captures")) return {
-      count: 2, items: [1, 2].map(id => ({ id, stem: "P" + id, thumbnail_url: "jpg", pairing_status: "paired" })),
+      count: 2, items: [1, 2].map(id => ({ id, stem: "P" + id, thumbnail_url: "jpg", pairing_status: "paired", raw_key: batch ? String(id).repeat(64) : undefined })),
     };
-    if (url.startsWith("/api/exports/raw-development")) return { id: "a".repeat(32) };
+    if (url.startsWith("/api/exports/raw-development")) return {
+      id: url.split("save_version=")[1], capture_id: Number(url.match(/capture_id=(\d+)/)?.[1]),
+      recipe: JSON.parse(String(opts?.body)),
+    };
     if (url.startsWith("/api/developed")) return { count: 0, damaged: 0, items: [] };
     if (url === "/api/lightroom/status") throw new Error("预检不可用");
     throw new Error("unexpected " + url);
@@ -102,7 +106,7 @@ it("combines pair filtering with exact rating and pick status", async () => {
     const select = host.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
     await act(() => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
   }
-  expect(getJson).toHaveBeenLastCalledWith(expect.stringContaining("rating=5&selection=picked&paired_only=true"), expect.anything());
+  expect(getJson).toHaveBeenLastCalledWith(expect.stringContaining("rating=5&selection=picked&development=true&paired_only=true"), expect.anything());
 });
 
 it("protects an unsaved draft from reordering and cancelled navigation", async () => {
@@ -131,7 +135,7 @@ it("restores a saved version without rendering and packs only checked works", as
     recipe: { engine: "alcedo", output: "full", exposure: 2, contrast: 0, highlights: 0, shadows: 0, saturation: 0, sharpness: 0 },
   }] });
   await act(() => {
-    const gallery = host.querySelector("details")!;
+    const gallery = host.querySelector<HTMLDetailsElement>("details.dev-fold")!;
     gallery.open = true;
     gallery.dispatchEvent(new Event("toggle"));
   });
@@ -144,4 +148,98 @@ it("restores a saved version without rendering and packs only checked works", as
   await click("打包所选 · 1");
   expect(exportDeveloped).toHaveBeenCalledWith([id]);
   expect(host.querySelector('[download="developed.zip"]')).toBeTruthy();
+});
+
+async function input(label: string, value: string) {
+  const field = host.querySelector<HTMLInputElement>('[aria-label="' + label + '"]')!;
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const saves = () => vi.mocked(getJson).mock.calls.filter(([url]) => url.startsWith("/api/exports/raw-development"));
+
+it("keeps presets per engine, preserves local crop and never runs automatically", async () => {
+  await mount(["darktable", "alcedo"], true);
+  await input("RAW 色温 · 冷 / 暖", "18");
+  await input("RAW 左", "15");
+  await input("预设名称", "晴天");
+  await click("保存预设");
+  await click("Alcedo Studio");
+  const options = () => host.querySelector<HTMLSelectElement>('[aria-label="本机修图预设"]')!;
+  expect(options().options.length).toBe(1);
+  await click("darktable");
+  await click("重置参数");
+  await input("RAW 左", "10");
+  await act(() => {
+    options().value = "晴天";
+    options().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 左"]')?.value).toBe("10");
+  expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 色温 · 冷 / 暖"]')?.value).toBe("18");
+  expect(saves()).toHaveLength(0);
+  expect(developRaw).not.toHaveBeenCalled();
+});
+
+it("stages without writing, preserves separate crops and exports the adjusted versions exactly once", async () => {
+  vi.stubGlobal("confirm", vi.fn(() => true));
+  await mount(["darktable", "alcedo"], true);
+  await click("选中本页配对照片");
+  await input("RAW 左", "10");
+  await click("压低高光");
+  await click("套用到所选 · 2");
+  await click("P2 · darktable 微调");
+  expect(window.confirm).not.toHaveBeenCalled();
+  await input("RAW 曝光", "1.2");
+  expect(button("批量生成并保存 · 2").disabled).toBe(true);
+  await click("更新本张草稿");
+  expect(saves()).toHaveLength(0);
+  await act(() => { const save = button("批量生成并保存 · 2"); save.click(); save.click(); });
+  const calls = saves();
+  expect(calls).toHaveLength(2);
+  expect(calls[1][0]).toContain("source_key=" + "2".repeat(64));
+  expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ crop_left: 10, highlights: -45, output: "full" });
+  expect(JSON.parse(String(calls[1][1]?.body))).toMatchObject({ crop_left: 0, highlights: -45, exposure: 1.2 });
+  expect(button("批量生成并保存 · 0").disabled).toBe(true);
+  vi.mocked(exportDeveloped).mockResolvedValueOnce(new Blob());
+  await click("打包本批成片");
+  expect(exportDeveloped).toHaveBeenCalledWith(calls.map(([url]) => url.split("save_version=")[1]));
+});
+
+it("stops at an uncertain result and continues with untouched items only", async () => {
+  vi.stubGlobal("confirm", vi.fn(() => true));
+  await mount(["alcedo"], true);
+  await click("选中本页配对照片");
+  await click("套用到所选 · 2");
+  vi.mocked(getJson).mockRejectedValueOnce(new Error("连接中断"));
+  await click("批量生成并保存 · 2");
+  expect(saves()).toHaveLength(1);
+  expect(host.textContent).toContain("待核对");
+  await click("批量生成并保存 · 1");
+  expect(saves()).toHaveLength(2);
+  expect(saves()[1][0]).toContain("capture_id=2");
+});
+
+it("finishes only the in-flight item when asked to stop", async () => {
+  vi.stubGlobal("confirm", vi.fn(() => true));
+  await mount(["alcedo"], true);
+  await click("选中本页配对照片");
+  await click("套用到所选 · 2");
+  let finish!: () => void;
+  vi.mocked(getJson).mockImplementationOnce((url, opts) => new Promise(resolve => {
+    finish = () => resolve({ id: url.split("save_version=")[1], capture_id: 1, recipe: JSON.parse(String(opts?.body)) });
+  }));
+  await click("批量生成并保存 · 2");
+  await click("本张完成后停止");
+  await act(() => finish());
+  expect(saves()).toHaveLength(1);
+  expect(host.textContent).toContain("已停止");
+  expect(button("批量生成并保存 · 1").disabled).toBe(false);
+});
+
+it("computes sampled shadow and highlight percentages from the actual displayed pixels", () => {
+  const stats = luminance(new Uint8ClampedArray([0,0,0,255, 255,255,255,255, 128,128,128,255, 255,0,0,255]));
+  expect(stats.black).toBe("25.0");
+  expect(stats.white).toBe("25.0");
+  expect(stats.bins[64]).toBe(1);
 });
