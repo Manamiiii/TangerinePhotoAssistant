@@ -6,6 +6,7 @@ import { formatDate, formatExposure, formatFileSize } from "../../formatters";
 import type { ReviewPayload } from "../analysis/types";
 import type { CaptureDetail, CaptureTagDimension, DetailMode, EditParameters, EditRecipe } from "./types";
 import { EditRecipePanel } from "./EditRecipePanel";
+import { RawDevelopmentPanel, type RawView } from "./RawDevelopmentPanel";
 import { CaptureImageViewer } from "./CaptureImageViewer";
 import { toggleFullscreen } from "./viewerState";
 
@@ -218,6 +219,9 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
   const [aiNote, setAiNote] = useState(latestAnalysis?.user_note ?? "");
   const [aiNoteEditing, setAiNoteEditing] = useState(false);
   const [immersive, setImmersive] = useState(initialImmersive);
+  const [rawView, setRawView] = useState<RawView | null>(null);
+  const rendered = rawView?.id === detail.id ? rawView : null;
+  const rawCount = detail.files.filter(file => file.role === "raw").length;
   const [computerFullscreen, setComputerFullscreen] = useState(false);
   const [fullscreenError, setFullscreenError] = useState<string | null>(null);
   const [showImmersiveInfo, setShowImmersiveInfo] = useState(false);
@@ -320,7 +324,8 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
       {navigating && <span className="detail-navigation-loading" role="status">正在切换照片…</span>}
       <section className={`detail-panel ${showImmersiveInfo ? "show-immersive-info" : ""}`} onClick={(event) => event.stopPropagation()}>
         <button className="detail-close" onClick={close} aria-label="关闭详情">×</button>
-        <CaptureImageViewer key={detail.id} url={detail.thumbnail_url} name={detail.stem} immersive={immersive} paired={detail.files.some((file) => file.role === "raw")} controls={<>
+        <CaptureImageViewer key={detail.id} url={rendered?.url ?? detail.thumbnail_url} name={detail.stem} immersive={immersive}
+          paired={rawCount > 0 && detail.files.some(file => file.role === "jpeg")} rawLabel={rendered?.label} controls={<>
             <button onClick={changeImmersive}>{immersive ? "退出沉浸" : "沉浸查看"}</button>
             {!immersive && <><button onClick={() => void getJson(`/api/captures/${detail.id}/open`, { method: "POST" })}>打开原图</button><button onClick={() => void getJson(`/api/captures/${detail.id}/reveal`, { method: "POST" })}>文件位置</button></>}
             {immersive && <><button onClick={() => setShowImmersiveInfo((current) => !current)}>{showImmersiveInfo ? "隐藏信息" : "显示信息"}</button><button onClick={() => void changeFullscreen()}>{computerFullscreen ? "退出电脑全屏" : "电脑全屏"}</button></>}
@@ -352,6 +357,7 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
             <div><span>{modeLabel}</span><small>{mode === "select" ? "优先判断组内保留、排除与保留依据" : mode === "analyze" ? "优先复核技术检测、模型分析与后期建议" : "优先浏览归档信息与核心拍摄参数"}</small></div>
             <button onClick={() => setShowAll((current) => !current)}>{showAll ? `返回${modeLabel}` : "完整详情与后期建议"}</button>
           </div>
+          {rawCount > 0 && <RawDevelopmentPanel key={detail.id} id={detail.id} stem={detail.stem} count={rawCount} show={setRawView} />}
           <div className={sectionClass(["browse"])}><TagEditor key={detail.id} detail={detail} saveTags={saveTags} /></div>
           {mode !== "analyze" && <div className="detail-glance-summary"><span>{detail.has_quality_error ? "技术检测读取失败" : detail.technical_score == null ? "尚未检测技术健康度" : `技术健康度 ${Math.round(detail.technical_score)}`}{shootingReview.editing.length ? ` · 后期建议 ${shootingReview.editing.length} 项` : ""}</span><p>{detail.has_quality_error ? "请确认来源文件仍存在且可读取，再重新运行技术检测。" : shootingReview.summary ?? (shootingReview.technical_evidence.length ? "已有基础技术检测，可展开完整详情查看证据。" : "暂无需要优先处理的分析结论。")}</p></div>}
           <div className={`detail-section detail-exif-section ${sectionClass(["browse"])}`}>

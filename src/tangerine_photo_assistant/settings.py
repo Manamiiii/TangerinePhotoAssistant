@@ -36,6 +36,8 @@ class Settings:
     lightroom_catalog_backup_root: Path | None = None
     lightroom_write_xmp: bool = False
     daily_review_budget: int = 30
+    darktable_mcp: Path | None = None
+    alcedo_cli: Path | None = None
 
     @classmethod
     def load(cls, path: Path) -> Settings:
@@ -78,6 +80,8 @@ class Settings:
                 str(extension).lower() for extension in data["analysis"]["raw_extensions"]
             ),
             exiftool=Path(exiftool_value) if exiftool_value else None,
+            darktable_mcp=Path(tools["darktable_mcp"]) if tools.get("darktable_mcp") else None,
+            alcedo_cli=Path(tools["alcedo_cli"]) if tools.get("alcedo_cli") else None,
             metadata_batch_size=int(data["analysis"].get("metadata_batch_size", 32)),
             burst_time_gap_seconds=float(
                 data["analysis"].get("burst_time_gap_seconds", 3.0)
@@ -223,6 +227,8 @@ daily_review_budget = 30
 
 [tools]
 exiftool = ""
+darktable_mcp = ""
+alcedo_cli = ""
 
 [models]
 python = ""
@@ -356,6 +362,8 @@ daily_review_budget = {int(workflow["daily_review_budget"])}
 
 [tools]
 exiftool = {_toml_string(tools.get("exiftool", ""))}
+darktable_mcp = {_toml_string(existing.get("tools", {}).get("darktable_mcp", ""))}
+alcedo_cli = {_toml_string(existing.get("tools", {}).get("alcedo_cli", ""))}
 
 [models]
 python = {_toml_string(models.get("python", ""))}

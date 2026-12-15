@@ -59,7 +59,7 @@ New-Item -ItemType Directory -Force -Path $photoRoot | Out-Null
 进入“导入新照片”，先检查一次拍摄的来源目录，核对清单后再确认复制。
 程序会创建待整理批次，不需要事先建文件夹；详细步骤见 [首次使用](GETTING_STARTED.md)。
 
-JPG/JPEG 提供图库预览；RAW 可成对管理，但没有 RAW 解码。视频和附属文件可保存、列出与归档，不支持播放。
+JPG/JPEG 提供图库预览，配对 RAW 可在详情中使用[可选外部工具单张显影](../README.md#可选-raw-显影)。视频和附属文件可保存、列出与归档，不支持播放。
 基础流程不需要 ExifTool、显卡模型或 Lightroom。模型设置可以一直留空。
 
 已有电脑照片、不希望再复制一份时，先阅读 [已有图库接入范围](GETTING_STARTED.md#接入已有照片还是从存储卡开始)。

@@ -30,8 +30,9 @@ function PreviewImage({ url, alt, style }: { url: string; alt: string; style: CS
   </>;
 }
 
-export function CaptureImageViewer({ url, name, immersive, paired, controls }: {
+export function CaptureImageViewer({ url, name, immersive, paired, controls, rawLabel }: {
   url: string; name: string; immersive: boolean; paired: boolean;
+  rawLabel?: string;
   controls: ReactNode;
 }) {
   const [transform, setTransform] = useState(fittedTransform);
@@ -72,7 +73,7 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls }: {
     }}
     onPointerUp={releaseDrag} onPointerCancel={releaseDrag} onLostPointerCapture={() => { drag.current = null; }}>
     <PreviewImage key={url} url={url} alt={`${name} 大图预览`} style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})` }} />
-    {paired && <span className="raw-badge">JPG + RAW</span>}
+    {(paired || rawLabel) && <span className="raw-badge">{rawLabel ?? "JPG + RAW"}</span>}
     <div className="detail-view-controls">
       {immersive && <><button onClick={fit}>适应</button><button aria-label="缩小" disabled={transform.zoom <= 1} onClick={() => zoom(-.25)}>−</button>
         <span className="detail-zoom-value" aria-label="缩放比例">{Math.round(transform.zoom * 100)}%</span>

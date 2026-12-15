@@ -27,6 +27,9 @@ generate_full_resolution_previews = false
 metadata_batch_size = 32
 
 [tools]
+# Optional trusted local executables. Leave empty to disable each RAW engine.
+darktable_mcp = ""
+alcedo_cli = ""
 # Portable official build stored outside the source repository.
 exiftool = ""
 

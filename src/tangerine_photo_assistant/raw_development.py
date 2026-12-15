@@ -1,0 +1,217 @@
+"""Opt-in, isolated single-photo development. No executable or file paths from HTTP."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import subprocess
+from contextlib import closing
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal
+from uuid import uuid4
+
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field
+
+from .database import connect_readonly
+from .migration import active_library_root
+from .settings import Settings
+
+
+class DevelopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    engine: Literal["darktable", "alcedo"]
+    output: Literal["preview", "full"] = "preview"
+    exposure: float = Field(ge=-3, le=3)
+    contrast: int = Field(default=0, ge=-50, le=50)
+    highlights: int = Field(default=0, ge=-80, le=80)
+    shadows: int = Field(default=0, ge=-80, le=80)
+    saturation: int = Field(default=0, ge=-50, le=50)
+    sharpness: int = Field(default=0, ge=0, le=100)
+
+
+class DevelopmentError(Exception):
+    """Safe, user-facing failure. Never expose CLI output or private paths."""
+
+
+def engines(settings: Settings) -> dict[str, Path]:
+    options = {
+        "darktable": (settings.darktable_mcp, "darktable-mcp.exe"),
+        "alcedo": (settings.alcedo_cli, "alcedo-cli.exe"),
+    }
+    available = {}
+    for name, (path, binary) in options.items():
+        if not path or not path.is_absolute() or path.name.lower() != binary:
+            continue
+        try:
+            if path.is_file() and path.resolve().name.lower() == binary:
+                available[name] = path
+        except (OSError, RuntimeError):
+            continue
+    return available
+
+
+def _source(settings: Settings, capture_id: int) -> Path:
+    with closing(connect_readonly(settings.database_path)) as db:
+        root = active_library_root(db, settings.originals).resolve(strict=True)
+        rows = db.execute(
+            """SELECT f.path, f.size_bytes, f.modified_ns FROM capture_files cf
+               JOIN files f ON f.id=cf.file_id
+               WHERE cf.capture_id=? AND cf.role='raw' AND f.media_kind='raw'
+               AND f.present=1 LIMIT 2""",
+            (capture_id,),
+        ).fetchall()
+    if len(rows) != 1:
+        raise DevelopmentError("需要一份可用的 RAW 文件，请检查配对和在线状态")
+    row = rows[0]
+    path = Path(row["path"]).resolve(strict=True)
+    if (not path.is_relative_to(root) or not path.is_file()
+            or path.suffix.lower() not in settings.raw_extensions):
+        raise DevelopmentError("RAW 文件不在当前图库内或格式不受支持")
+    stat = path.stat()
+    if (stat.st_size, stat.st_mtime_ns) != (row["size_bytes"], row["modified_ns"]):
+        raise DevelopmentError("RAW 文件已变化，请重新扫描后再试")
+    return path
+
+
+def _run(program: Path, args: list[str], work: Path, stdin: str = "") -> str:
+    env = dict(os.environ, HOME=str(work), USERPROFILE=str(work),
+               APPDATA=str(work / "app"), LOCALAPPDATA=str(work / "local"),
+               TEMP=str(work), TMP=str(work))
+    result = subprocess.run(
+        [str(program), *args], cwd=work, env=env, capture_output=True, input=stdin,
+        encoding="utf-8", errors="replace", timeout=210, check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode:
+        raise DevelopmentError("显影程序执行失败，请检查软件版本、文件兼容性和可用空间")
+    return result.stdout
+
+
+def _darktable(program: Path, source: Path, req: DevelopRequest) -> bytes:
+    work = source.parent
+    stack = {
+        "exposure": {"exposure": req.exposure},
+        "colorbalancergb": {"contrast": req.contrast / 100, "chroma_global": req.saturation / 100},
+    }
+    if req.shadows or req.highlights:
+        stack["shadhi"] = {"shadows": req.shadows, "highlights": req.highlights}
+    if req.sharpness:
+        stack["sharpen"] = {"amount": req.sharpness / 50, "radius": 1.4, "threshold": 0.65}
+    # A single bounding dimension never upscales in darktable-mcp.
+    render = {
+        "input": {"path": source.as_posix()},
+        "width": 1920 if req.output == "preview" else 65535,
+        "stack": [{"operation": key, "enabled": True, "params": value}
+                  for key, value in stack.items()],
+    }
+    messages = [
+        {"id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "TangerinePhotoAssistant", "version": "1"},
+        }},
+        {"method": "notifications/initialized", "params": {}},
+        {"id": 2, "method": "tools/call", "params": {"name": "render", "arguments": render}},
+    ]
+    output = _run(program, [
+        "--read-only", "--core", "--library", ":memory:", "--disable-opencl",
+        "--configdir", str(work / "conf"), "--cachedir", str(work / "cache"),
+        "--tmpdir", str(work), "--conf", "write_sidecar_files=never",
+        "--conf", "plugins/ai/auto_check_updates=false", "--conf", "plugins/ai/enabled=false",
+    ], work, "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages))
+    for line in output.splitlines():
+        if not line.startswith("{"):
+            continue
+        reply = json.loads(line)
+        if reply.get("id") == 2 and not reply.get("result", {}).get("isError"):
+            for item in reply.get("result", {}).get("content", []):
+                if item.get("type") == "image" and item.get("mimeType") == "image/png":
+                    return base64.b64decode(item["data"], validate=True)
+    raise DevelopmentError("darktable 未返回图像，请确认开发版支持此 RAW 和 render 接口")
+
+
+def _alcedo(program: Path, source: Path, req: DevelopRequest) -> bytes:
+    work = source.parent
+    if "," in str(work):
+        raise DevelopmentError("Alcedo 临时工程目录不能包含逗号")
+    args = ["--session-dir", str(work / "sessions"), "--session", uuid4().hex,
+            "--timeout", "180000", "--json"]
+
+    def call(method: str, **params):
+        result = json.loads(_run(program, [*args, "call", method, json.dumps(params)], work))
+        if not isinstance(result, dict) or "error" in result:
+            raise DevelopmentError("Alcedo 未完成请求，请检查 CLI 版本")
+        return result
+
+    def task(method: str, **params):
+        task_id = call(method, **params)["task_id"]
+        result = call("tasks.wait", task_id=task_id, timeout_ms=165000)
+        if result.get("state") != "succeeded" or result["counts"]["failed"]:
+            raise DevelopmentError("Alcedo 导入或导出失败，请检查 RAW 格式")
+
+    dest = work / "result"
+    try:
+        _run(program, [*args, "session", "start", "--headless",
+                       "--create", work.as_posix() + ",develop",
+                       "--settings-dir", str(work / "settings"),
+                       "--log-file", str(work / "render.log"),
+                       "--mount-watcher", "off", "--viewport", "1024x768"], work)
+        task("library.import", paths=[source.as_posix()])
+        item, = call("library.list")["items"]
+        eid = item["element_id"]
+        call("editor.open", element_id=eid)
+        values = req.model_dump(exclude={"engine", "output", "sharpness"})
+        values.update(sharpen=req.sharpness, sharpen_radius=1.25, sharpen_edge_masking=62)
+        applied = call("editor.batch_set", changes=[
+            {"field": key, "value": value} for key, value in values.items()
+        ])
+        if applied.get("applied") != len(values):
+            raise DevelopmentError("Alcedo 未完整应用显影参数")
+        call("editor.close")
+        size = {"long_edge": 1920} if req.output == "preview" else {}
+        task("export.run", element_ids=[eid], out_dir=dest.as_posix(), format="PNG",
+             bit_depth=8, png_level=2, include_metadata=False, include_gps=False,
+             file_name_pattern="{source}", **size)
+        image, = dest.glob("*.png")
+        if not image.resolve().is_relative_to(work.resolve()):
+            raise DevelopmentError("显影输出位置异常")
+        return image.read_bytes()
+    finally:
+        # Only our unique, isolated session, even if the startup reply was lost.
+        stopped = json.loads(_run(program, [*args, "session", "stop"], work))
+        if stopped.get("stopped") is not True:
+            raise DevelopmentError("未确认 Alcedo 临时会话退出，请核对程序状态")
+
+
+def develop(settings: Settings, capture_id: int, request: DevelopRequest) -> bytes:
+    program = engines(settings).get(request.engine)
+    if not program:
+        raise DevelopmentError("所选显影程序未配置或不可用，请检查配置后重启")
+    try:
+        source = _source(settings, capture_id)
+        with TemporaryDirectory(prefix="tangerine-raw-") as folder:
+            work = Path(folder)
+            for name in ("app", "local", "conf", "cache", "sessions", "settings"):
+                (work / name).mkdir()
+            copy = work / ("photo" + source.suffix.lower())
+            shutil.copyfile(source, copy)
+            if _source(settings, capture_id) != source or copy.stat().st_size != source.stat().st_size:
+                raise DevelopmentError("RAW 文件已变化，请重新扫描后再试")
+            renderer = _darktable if request.engine == "darktable" else _alcedo
+            pixels = renderer(program, copy, request)
+            with Image.open(BytesIO(pixels), formats=["PNG"]) as image:
+                if request.output == "preview":
+                    image.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
+                result = BytesIO()
+                image.convert("RGB").save(result, format="JPEG", quality=96, subsampling=0)
+                return result.getvalue()
+    except subprocess.TimeoutExpired as exc:
+        raise DevelopmentError("显影超时，未自动重试，请核对程序状态") from exc
+    except (OSError, ValueError, KeyError, TypeError, AttributeError,
+            Image.DecompressionBombError) as exc:
+        raise DevelopmentError("无法读取 RAW 或生成结果，请检查文件、临时空间和显影程序") from exc

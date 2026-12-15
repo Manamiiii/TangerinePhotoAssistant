@@ -1995,6 +1995,12 @@ h1 { margin: 5px 0 0; font-size: clamp(28px, 3vw, 42px); letter-spacing: -.04em;
 .edit-parameter-grid label > span { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
 .edit-parameter-grid label b { color: #eee6dc; font-weight: 500; }
 .edit-parameter-grid input { width: 100%; accent-color: var(--orange); }
+.raw-development fieldset { display: grid; gap: 14px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.raw-engines, .raw-result { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.raw-engines button { flex: 1; }
+.raw-engines button[aria-pressed="true"] { border-color: var(--orange); color: var(--orange-soft); }
+.raw-development button:disabled { opacity: .48; cursor: not-allowed; }
+.raw-result a, .raw-development [role="alert"] { color: var(--orange-soft); }
 .edit-recipe-note { display: grid; gap: 6px; color: var(--muted); font-size: 11px; }
 .edit-recipe-note textarea { min-height: 62px; resize: vertical; border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; background: var(--surface-soft); color: inherit; font: inherit; }
 .edit-recipe-actions { display: flex; flex-wrap: wrap; gap: 7px; }

@@ -28,7 +28,7 @@ async function writeOptions(options: RequestInit, forceToken = false): Promise<R
   return { ...options, headers };
 }
 
-export async function getJson<T>(url: string, options?: RequestInit): Promise<T> {
+async function request(url: string, options?: RequestInit): Promise<Response> {
   const requestOptions = options ?? {};
   let response = await fetch(url, await writeOptions(requestOptions));
   if (response.status === 403 && isWrite(requestOptions)) {
@@ -47,7 +47,19 @@ export async function getJson<T>(url: string, options?: RequestInit): Promise<T>
       }).join("；") : null;
     throw new Error(message || `请求失败：${response.status}`);
   }
-  return response.json() as Promise<T>;
+  return response;
+}
+
+export async function getJson<T>(url: string, options?: RequestInit): Promise<T> {
+  return (await request(url, options)).json() as Promise<T>;
+}
+
+export async function developRaw(captureId: number, body: object): Promise<Blob> {
+  const response = await request(`/api/exports/raw-development?capture_id=${captureId}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (response.headers.get("content-type") !== "image/jpeg") throw new Error("未收到 JPEG，请检查服务版本");
+  return response.blob();
 }
 
 export function libraryCapturesUrl(query: LibraryQuery, offset: number) {

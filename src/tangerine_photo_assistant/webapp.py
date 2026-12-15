@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import album_archive
+from .raw_development import DevelopRequest, DevelopmentError, develop, engines
 from .app_paths import resource_root
 from .service_runtime import CONTROL_HEADER, TERMINAL_TASK_STATES, ServiceControl
 
@@ -1891,7 +1892,10 @@ def create_app(
                     return JSONResponse(status_code=409, content={
                         'detail': '照片正在导出；评分和标签仍可编辑，其他写入请等待导出完成',
                     })
-                if path != '/api/exports/photos':
+                if path == '/api/exports/raw-development':
+                    if state['status'] in {'running', 'paused'}:
+                        return JSONResponse(status_code=409, content={'detail': '请先完成当前任务，再进行 RAW 显影'})
+                elif path != '/api/exports/photos':
                     return await call_next(request)
                 if state['status'] in {'running', 'paused'} and str(state.get('stage', '')).startswith('migration'):
                     return JSONResponse(status_code=409, content={'detail': '请先完成图库迁移，再导出照片'})
@@ -2972,6 +2976,18 @@ def create_app(
         manager.settings = settings
         thumbnail_cache = ThumbnailCache(settings)
         return result
+
+    @app.get("/api/raw-engines")
+    def available_raw_engines() -> dict[str, list[str]]:
+        return {"engines": list(engines(settings))}
+
+    @app.post("/api/exports/raw-development")
+    def render_raw(capture_id: Annotated[int, Query(gt=0)], request: DevelopRequest) -> Response:
+        try:
+            jpeg = develop(settings, capture_id, request)
+        except DevelopmentError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/exports/photos", status_code=201)
     def create_photo_export(request: PhotoExportRequest) -> dict[str, Any]:
