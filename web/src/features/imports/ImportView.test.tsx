@@ -90,6 +90,7 @@ it("previews optional folder albums and RAW issues without authorizing a copy", 
   expect(host.textContent).toContain("飞行表演");
   expect(host.textContent).toContain("同名待核对 2 组");
   expect(host.textContent).toContain("分为 3 批");
+  expect(host.querySelector("a[download]")?.getAttribute("href")).toBe("/api/imports/batch/pairing.txt");
   expect(host.querySelector("input[type=radio]")).toBeNull();
   await act(()=>{
     host.querySelector<HTMLInputElement>(".import-folders input[type=checkbox]")!.click();

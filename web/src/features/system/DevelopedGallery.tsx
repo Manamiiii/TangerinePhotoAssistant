@@ -22,11 +22,21 @@ const title = (item: Work) => "V" + item.number + " · " + names[item.recipe.eng
 const canOpen = (item: Work) => item.linked && item.jpeg_present;
 const timestamp = (value: string) => new Date(value).toLocaleString();
 
+// Local labels only. The version ID binds the label to a particular work,
+// never to another capture with the same filename.
+const finalKey = (work: Work) => "tangerine-final-v1:" + work.capture_id + ":" + work.source_key;
+function readFinal(work: Work) {
+  try { return window.localStorage.getItem(finalKey(work)); }
+  catch { return undefined; }
+}
+
 function Recipe({ item }: { item: Work }) {
   const r = item.recipe;
   return <div className="work-recipe">
     <strong>{title(item)} · {timestamp(item.created_at)}</strong>
     <span>曝光 {r.exposure} EV · 对比度 {r.contrast} · 高光 {r.highlights} · 阴影 {r.shadows} · 饱和度 {r.saturation} · 锐化 {r.sharpness}</span>
+    {!!(r.sky || r.shadow_lift || r.texture) && <span>蓝天去灰 {r.sky} · 逆光提亮 {r.shadow_lift} · 机身细节 {r.texture}</span>}
+    {!!r.veil && <span>局部去暖雾 {r.veil}% · 中心 {r.veil_x}% / {r.veil_y}% · 半径 {r.veil_radius}% · 高宽比 {r.veil_aspect ?? 100}%</span>}
     <span>高光保护 {r.recovery} · 色温 {r.warmth} · 色调 {r.tint} · 降噪 {r.denoise} · 裁剪（左 / 右 / 上 / 下）{[r.crop_left, r.crop_right, r.crop_top, r.crop_bottom].join("% / ")}%</span>
   </div>;
 }
@@ -53,6 +63,14 @@ export function DevelopedGallery({ current, available, busy, restore, openCaptur
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<Work[]>([]);
   const [view, setView] = useState<[Work, Work?] | null>(null);
+  const [, refreshMarks] = useState(0);
+  useEffect(() => {
+    const refresh = (e: StorageEvent) => {
+      if (!e.key || e.key.startsWith("tangerine-final-v1:")) refreshMarks(n => n + 1);
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, []);
   const [error, setError] = useState("");
   const [bundle, setBundle] = useState<{ url: string; name: string; item?: Work } | null>(null);
   const [working, setWorking] = useState(false);
@@ -74,6 +92,17 @@ export function DevelopedGallery({ current, available, busy, restore, openCaptur
   function filter(next: typeof filters, global = all) {
     setSelected([]); setBundle(null); setView(null); setOffset(0); setError(""); setAll(global);
     setFilters(next); setText(next.search);
+  }
+  function markFinal(work: Work, previous: string | null | undefined) {
+    if (previous === undefined || readFinal(work) !== previous) {
+      refreshMarks(n => n + 1); setError("标记已变化或无法读取，请核对后再试。"); return;
+    }
+    if (previous && previous !== work.id && !window.confirm("将本张照片的本机定稿改为 " + title(work) + "？原有版本仍会保留。")) return;
+    try {
+      if (previous === work.id) window.localStorage.removeItem(finalKey(work));
+      else window.localStorage.setItem(finalKey(work), work.id);
+      refreshMarks(n => n + 1); setError("");
+    } catch { setError("本机定稿标记保存失败，请检查浏览器存储。"); }
   }
   async function prepare(item?: Work) {
     if (lock.current) return;
@@ -127,6 +156,7 @@ export function DevelopedGallery({ current, available, busy, restore, openCaptur
       {count > 20 && <span>第 {offset / 20 + 1} / {Math.ceil(count / 20)} 页</span>}
       {count > offset + 20 && <button aria-label="下一页作品" onClick={() => setOffset(offset + 20)}>下一页</button>}
     </div>
+    <small>每张照片可以标记一个本机定稿。标记仅保存在当前浏览器，不会覆盖版本或自动导出。</small>
     <small>导出记录表示已生成 JPEG 或 ZIP，无法确认浏览器是否保存。旧版本没有记录也可能已下载。</small>
     {(error || page.error) && <p role="alert">{error || page.error}</p>}
     {page.data?.damaged ? <p role="alert">有 {page.data.damaged} 条作品记录不完整，请核对工作区 Developed 目录。</p> : null}
@@ -135,6 +165,7 @@ export function DevelopedGallery({ current, available, busy, restore, openCaptur
     {page.data && !page.data.items.length && <p>当前范围没有作品。可切换到全部作品，或在工作台生成并保存版本。</p>}
     {view && <Viewer item={view[0]} other={view[1]} close={() => setView(null)} />}
     <div className="work-grid">{page.data?.items.map(item => {
+      const final = readFinal(item);
       const checked = selected.some(v => v.id === item.id);
       return <article className="dev-record" key={item.id}>
         <button className="work-preview" aria-label={"预览 " + item.stem + " " + title(item)} onClick={() => setView([item])}>
@@ -150,6 +181,8 @@ export function DevelopedGallery({ current, available, busy, restore, openCaptur
             : "原片记录不匹配，保留历史成片"}</small>
           <div className="dev-toolbar">
             <button onClick={() => setView([item])}>查看</button>
+            <button aria-pressed={final === item.id} disabled={final === undefined}
+              onClick={() => markFinal(item, final)}>{final === item.id ? "已定稿 · 取消" : "设为本机定稿"}</button>
             {item.total > 1 && <button onClick={() => filter({ ...empty, related: item.id }, true)}>同源版本</button>}
             {canOpen(item) && <button onClick={() => openCapture(item.capture_id, [item.capture_id], "analyze")}>原片详情</button>}
             {canOpen(item) && available.includes(item.recipe.engine) && <button onClick={() => restore(item)}>载入版本</button>}

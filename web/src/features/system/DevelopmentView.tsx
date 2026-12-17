@@ -110,6 +110,11 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
         <button disabled={offset + pageSize >= (page.data?.count ?? 0)} onClick={() => select(null, offset + pageSize)}>下一页</button>
       </fieldset>
       <RawBatch batch={batch} open={openEntry} available={available} disabled={busy}
+        sync={item => {
+          if (item.photo.id !== current || item.photo.raw_key !== photo?.raw_key || !item.draft) return;
+          setSequence(n => n + 1); setFocus(item); setChoice(item.draft.engine);
+          setRestore(null); setPreview(null);
+        }}
         editing={editing && !!queued} refresh={() => setSaved(n => n + 1)} />
       <div className="dev-layout">
         {photo ? <Stage key={photo.id} image={"/api/thumbnails/" + photo.id + "?size=1280"}

@@ -2,6 +2,7 @@ import json
 from contextlib import closing
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from . import ingest
@@ -62,6 +63,21 @@ def create_import_router(get_settings, manager):
                 raise HTTPException(404, str(exc)) from exc
             return {**ingest.summary(job), 'items': job['items'][offset:offset+limit],
                     'ignored': job.get('ignored', [])[:100], 'offset': offset, 'limit': limit}
+
+    @router.get('/api/imports/{job_id}/pairing.txt', response_class=PlainTextResponse)
+    def report(job_id: str):
+        with closing(connect_readonly(get_settings().database_path)) as db:
+            try:
+                job = ingest.load(db, job_id)
+            except ValueError as exc:
+                raise HTTPException(404, str(exc)) from exc
+        try:
+            text = ingest.pairing_report(job)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return PlainTextResponse("\ufeff" + text, headers={
+            "Content-Disposition": 'attachment; filename="raw-pairing.txt"', "Cache-Control": "no-store",
+        })
 
     @router.post('/api/imports/check', status_code=202)
     def check(request: ImportCheck):

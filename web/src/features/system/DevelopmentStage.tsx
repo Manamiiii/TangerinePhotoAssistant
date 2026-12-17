@@ -6,18 +6,27 @@ export function Stage({ image, view, paired = false, pairLabel = "双引擎对�
   image: string; view: RawView | null; paired?: boolean; pairLabel?: string;
 }) {
   const [compare, setCompare] = useState(paired);
+  const [originalSide, setOriginalSide] = useState<"first" | "second" | null>(null);
   const [zoom, setZoom] = useState(1);
   const [position, setPosition] = useState([50, 50]);
   const [failed, setFailed] = useState<string[]>([]);
   const [loaded, setLoaded] = useState<HTMLImageElement | null>(null);
-  const main = view ?? { url: image, label: "图库 JPG" };
-  const second = view?.other ?? { url: image, label: "图库 JPG" };
+  const original = { url: image, label: "图库 JPG" };
+  const main = originalSide === "second" && view?.other ? view.other : view ?? original;
+  const second = originalSide ? original : view?.other ?? original;
   const dual = compare && !!view;
   return <div className="dev-stage">
     <div className="dev-toolbar">
-      <button disabled={!view || (!view.other && !image)} aria-pressed={dual} onClick={() => setCompare(!dual)}>
+      <button disabled={!view || (!view.other && !image)} aria-pressed={dual} onClick={() => { setOriginalSide(null); setCompare(!dual); }}>
         {dual ? "单图" : view?.other ? pairLabel : "与 JPG 对比"}
       </button>
+      {paired && view?.other && image && <>
+        {originalSide && <button onClick={() => { setOriginalSide(null); setCompare(true); }}>两版并排</button>}
+        {(["first", "second"] as const).map(side => <button key={side} aria-pressed={originalSide === side}
+          onClick={() => { setOriginalSide(side); setCompare(true); }}>
+          {side === "first" ? view.label : view.other!.label} 与 JPG
+        </button>)}
+      </>}
       <span>{zoom > 1 ? "移动指针同步查看局部" : "适应窗口"}</span>
       {[1, 2, 4].map(n => <button key={n} aria-pressed={zoom === n} onClick={() => setZoom(n)}>{n}×</button>)}
     </div>

@@ -72,6 +72,31 @@ class RawTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 raw.DevelopRequest(engine="alcedo", exposure=0, **bad)
 
+    def test_airshow_refinements_are_optional_and_bounded(self):
+        sample = Image.new("RGB", (100, 60), (130, 165, 205))
+        sample.paste((210, 210, 210), (30, 0, 60, 60))
+        sample.paste((50, 50, 50), (60, 0, 100, 60))
+        for engine in ("darktable", "alcedo"):
+            def apply(engine=engine, **params):
+                return raw._finish(sample, raw.DevelopRequest(engine=engine, exposure=0, **params))
+            self.assertEqual(apply().tobytes(), sample.tobytes())
+            sky = apply(sky=70)
+            self.assertLess(sky.getpixel((10, 20))[0], 130)
+            self.assertEqual(sky.getpixel((40, 20)), (210, 210, 210))
+            lift = apply(shadow_lift=70)
+            self.assertGreater(lift.getpixel((80, 20))[0], 50)
+            self.assertEqual(lift.getpixel((40, 20)), (210, 210, 210))
+            detail = apply(texture=100)
+            self.assertEqual(detail.getpixel((10, 20)), (130, 165, 205))
+            self.assertTrue(210 < detail.getpixel((59, 20))[0] <= 226)
+            self.assertTrue(34 <= detail.getpixel((60, 20))[0] < 50)
+            patch = apply(veil=15, veil_radius=30, veil_aspect=25)
+            self.assertNotEqual(patch.getpixel((50, 30)), sample.getpixel((50, 30)))
+            self.assertEqual(patch.getpixel((50, 15)), sample.getpixel((50, 15)))
+            for bad in ({"sky": 101}, {"shadow_lift": -1}, {"texture": 1.2}, {"veil_aspect": 10}):
+                with self.assertRaises(ValueError):
+                    apply(**bad)
+
     def scan(self):
         with closing(connect(self.settings.database_path)) as db:
             scan_library(db, self.settings)

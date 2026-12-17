@@ -109,3 +109,10 @@
   .dev-canvas figure { min-height: 230px; }
   .dev-toolbar span { display: none; }
 }
+
+.batch-light { margin: 10px 0; padding: 10px 0; border-block: 1px solid var(--line); }
+.batch-light summary { cursor: pointer; font-weight: 600; }
+.batch-light small { display: block; line-height: 1.6; margin: 8px 0; color: var(--muted); }
+.batch-light select { max-width: min(48vw, 320px); }
+.match-list { display: grid; gap: 6px; margin: 10px 0; max-height: 220px; overflow: auto; }
+.match-list label { display: flex; gap: 8px; align-items: center; overflow-wrap: anywhere; }

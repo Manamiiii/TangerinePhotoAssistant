@@ -38,6 +38,10 @@ class DevelopRequest(BaseModel):
     tint: int = Field(default=0, ge=-100, le=100)
     denoise: int = Field(default=0, ge=0, le=100)
     recovery: int = Field(default=0, ge=0, le=100)
+    sky: int = Field(default=0, ge=0, le=100)
+    shadow_lift: int = Field(default=0, ge=0, le=100)
+    texture: int = Field(default=0, ge=0, le=100)
+    veil_aspect: int = Field(default=100, ge=20, le=200)
     veil: int = Field(default=0, ge=0, le=50)
     veil_x: int = Field(default=50, ge=0, le=100)
     veil_y: int = Field(default=50, ge=0, le=100)
@@ -76,7 +80,8 @@ def _reduce_warm_veil(image: Image.Image, req: DevelopRequest) -> Image.Image:
     w, h = image.size
     x, y = round(w * req.veil_x / 100), round(h * req.veil_y / 100)
     r = max(1, round(max(w, h) * req.veil_radius / 100))
-    box = max(0, x - r), max(0, y - r), min(w, x + r), min(h, y + r)
+    ry = max(1, round(r * req.veil_aspect / 100))
+    box = max(0, x - r), max(0, y - ry), min(w, x + r), min(h, y + ry)
     patch = image.crop(box)
     alpha = req.veil / 100
     corrected = patch.point([
@@ -87,9 +92,48 @@ def _reduce_warm_veil(image: Image.Image, req: DevelopRequest) -> Image.Image:
     mask = Image.radial_gradient("L").point([
         round(255 * max(0, 1 - (v / 180) ** 2) ** 2) for v in range(256)
     ])
-    bounds = tuple((v - center + r) * 128 / r for v, center in zip(box, (x, y, x, y), strict=True))
+    bounds = tuple((v - center + radius) * 128 / radius
+                   for v, center, radius in zip(box, (x, y, x, y), (r, ry, r, ry), strict=True))
     image.paste(corrected, box, mask.resize(patch.size, Image.Resampling.BILINEAR, bounds))
     return image
+
+
+def _airshow(image: Image.Image, req: DevelopRequest) -> Image.Image:
+    # A blue-weighted mask, not object segmentation. Keep neutral clouds and
+    # near-white highlights intact. Apply the same luminance delta to each band.
+    if req.sky:
+        red, green, blue = image.split()
+        cool = ImageChops.subtract(blue, red).point(lambda v: min(255, v * 6))
+        blue_mask = ImageChops.subtract(blue, green).point(lambda v: min(255, v * 12))
+        mask = ImageChops.multiply(cool, blue_mask)
+        del red, green, blue, cool, blue_mask
+        density = image.convert("L").point(lambda v: round(req.sky * .36 * (v * (255 - v) / 16256) ** 2))
+        image = _offset_luma(image, ImageChops.multiply(density, mask), subtract=True)
+        del density, mask
+    if req.shadow_lift:
+        # Smooth rolloff to zero at the midtones, without lifting pure black.
+        lift = image.convert("L").point(
+            [round(req.shadow_lift * .4 * (4 * (v / 170) * max(0, 1 - v / 170)) ** 2)
+             for v in range(256)]
+        )
+        image = _offset_luma(image, lift)
+        del lift
+    if req.texture:
+        # Sharpen luminance only. Ignore flat sky/noise and cap halo amplitude.
+        luma = image.convert("L")
+        blurred = luma.filter(ImageFilter.GaussianBlur(max(1, max(image.size) / 1100)))
+        detail = ImageChops.subtract(luma, blurred, offset=128).point([
+            128 + round((1 if v > 128 else -1) * req.texture / 100 *
+                        min(16, max(0, abs(v - 128) - 3) * .65)) for v in range(256)
+        ])
+        del luma, blurred
+        image = _offset_luma(image, detail, bias=-128)
+    return image
+
+
+def _offset_luma(image: Image.Image, delta: Image.Image, *, subtract=False, bias=0) -> Image.Image:
+    op = ImageChops.subtract if subtract else ImageChops.add
+    return Image.merge("RGB", tuple(op(image.getchannel(i), delta, offset=bias) for i in range(3)))
 
 
 def _finish(image: Image.Image, req: DevelopRequest) -> Image.Image:
@@ -125,7 +169,9 @@ def _finish(image: Image.Image, req: DevelopRequest) -> Image.Image:
             round(i + delta * i * (1 - i / 255))
             for delta in offsets for i in range(256)
         ])
-    return _reduce_warm_veil(image, req) if req.veil else image
+    if req.veil:
+        image = _reduce_warm_veil(image, req)
+    return _airshow(image, req)
 
 
 class DevelopmentError(Exception):

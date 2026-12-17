@@ -117,6 +117,8 @@ export function ImportView({ filters, task, acceptTask, openAlbum }: {
       <p>完整重复的文件组跳过 {job.duplicate_count ?? 0} 个文件；本次处理 {job.copy_count} 个文件。JPG 与 RAW 同组有新增内容时整组保留，避免拆散配对。</p>
       {job.raw_source && <div className="import-path"><p>RAW 搜索目录 · {job.raw_source}</p>
         <p>跨目录配对 {job.matched_raw ?? 0} 组，未找到 {job.missing_raw ?? 0} 组，同名待核对 {job.ambiguous_raw ?? 0} 组。</p>
+        {["preview","copying","indexing","ready"].includes(job.state) && <a className="toolbar-button"
+          href={"/api/imports/" + job.id + "/pairing.txt"} download="raw-pairing.txt">下载 RAW 配对清单</a>}
         {!!job.filename_only && <p role="status">其中 {job.filename_only} 组只按完整文件名匹配，RAW 旁没有 JPG 可核对内容。请确认来源和编号。</p>}
         {!!(job.missing_raw || job.ambiguous_raw) && <p role="alert">未确定的 JPG 不补配外部 RAW。请核对逐文件清单，必要时调整来源后重新检查。</p>}</div>}
       {!!job.batch_count && <p>按拍摄组分为 {job.batch_count} 批。导入和归档预计需 {formatBytes(job.required_bytes ?? 0)}，检查时可用 {formatBytes(job.free_bytes ?? 0)}。</p>}

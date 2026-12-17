@@ -158,6 +158,8 @@ def _match_raw(settings: Settings, source: Path, job: dict, items: list[dict]) -
                 continue
             if same or len(choices) != 1 or len(candidates[key]) > 1:
                 photo['pair_issue'] = '同名照片或 RAW 不唯一'
+                photo['raw_candidates'] = [str(v.relative_to(pool)) for v in candidates[key][:10]]
+                photo['candidate_count'] = len(candidates[key])
                 ambiguous += 1
             elif not candidates[key]:
                 photo['pair_issue'] = '未找到 RAW'
@@ -172,6 +174,7 @@ def _match_raw(settings: Settings, source: Path, job: dict, items: list[dict]) -
                 if references and (len(references) > 1 or photo['reference_digest'] != digest(Path(photo['source']))):
                     photo.pop('reference_digest', None)
                     photo['pair_issue'] = 'RAW 旁的同名 JPG 不唯一或内容不同'
+                    photo['raw_candidates'] = [str(raw.relative_to(pool))]
                     ambiguous += 1
                     continue
                 extra = _file_item(raw, str(rel.with_suffix(raw.suffix)), settings)
@@ -501,6 +504,31 @@ def index_files(db: sqlite3.Connection, settings: Settings, job: dict, progress)
                metadata_errors=sum(1 for r in db.execute("SELECT id FROM files WHERE metadata_status='error'") if r[0] in file_ids))
     db.execute("DELETE FROM import_checkpoints WHERE job_id=?", (job["id"],))
     save(db, job)
+
+
+def pairing_report(job: dict) -> str:
+    """Only relative paths from the checked manifest. Never rescan the source here."""
+    if not job.get('raw_source') or job['state'] not in {'preview', 'copying', 'indexing', 'ready'}:
+        raise ValueError('请先完成 RAW 搜索目录的配对检查')
+    review, paired, skipped = [], [], []
+    for item in job['items']:
+        name = item['relative']
+        if item.get('pair_issue'):
+            review.append(f"• {name}　{item['pair_issue']}")
+            for path in item.get('raw_candidates', []):
+                review.append(f"    候选　{path}")
+            if item.get('candidate_count', 0) > 10:
+                review.append(f"    共 {item['candidate_count']} 个候选，仅列前 10 个")
+        if item.get('matched_from'):
+            mode = '同名 JPG 内容一致' if item.get('verified_jpeg') else '仅文件名匹配'
+            paired.append(f"• {name}　←　{item['matched_from']}　（{mode}）")
+        if item.get('skip'):
+            skipped.append(f"• {name}")
+    lines = ['RAW 配对检查记录 · 按检查时的相对路径列出', '',
+             '【缺失或冲突，不跨目录补配】', *(review or ['无']), '',
+             '【完整重复组，跳过以下文件】', *(skipped or ['无']), '',
+             '【跨目录匹配结果，含跳过项】', *(paired or ['无'])]
+    return '\r\n'.join(lines) + '\r\n'
 
 
 def summary(job: dict) -> dict:

@@ -98,6 +98,29 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(again['folders'], {})
         self.assertEqual(again['duplicate_count'], 3)
 
+    def test_pair_report_is_complete_read_only_and_excludes_absolute_paths(self):
+        selected = self.root / "picks"
+        selected.mkdir()
+        for i in range(42):
+            Image.new("RGB", (8, 8)).save(selected / f"pick{i}.jpg")
+        (self.source / "pick0.NEF").write_bytes(b"raw")
+        (self.source / "pick1.NEF").write_bytes(b"candidate1")
+        (self.source / "pick1.RAF").write_bytes(b"candidate2")
+        job = ingest.new_job(self.db, self.settings, str(selected), str(self.source))
+        ingest.inspect(self.db, self.settings, job, lambda *_: None)
+        with TestClient(create_app(self.config), base_url="http://127.0.0.1") as client:
+            response = client.get(f'/api/imports/{job["id"]}/pairing.txt')
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("attachment", response.headers["content-disposition"])
+            self.assertNotIn(str(self.root), response.text)
+            self.assertIn("仅文件名匹配", response.text)
+            self.assertIn("pick1.RAF", response.text)
+            self.assertIn("pick1.NEF", response.text)
+            self.assertIn("pick41.jpg", response.text)
+            self.assertEqual(response.text.count("未找到 RAW"), 40)
+            self.assertEqual(ingest.load(self.db, job["id"]), job)
+            self.assertEqual(len(list(selected.iterdir())), 42)
+
     def test_reused_number_must_match_the_jpeg_beside_the_raw(self):
         selected = self.root / "picked"
         selected.mkdir()

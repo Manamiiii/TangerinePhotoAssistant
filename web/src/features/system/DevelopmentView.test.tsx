@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getJson, developRaw, exportDeveloped } from "../../api";
 import { preferenceKey } from "../details/RawDevelopmentPanel";
 import { LightroomView } from "./LightroomView";
+import { compare, measure } from "./lightMatch";
 import { luminance } from "./Histogram";
 import { initial } from "../details/RawAdjustments";
 import type { Work } from "./DevelopedGallery";
@@ -51,6 +52,7 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
   });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   let counter = 0;
@@ -59,7 +61,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(() => root.unmount());
-  host.remove(); vi.unstubAllGlobals();
+  host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 
 it("loads Lightroom only on expansion and keeps JPG available when optional tools are missing", async () => {
@@ -199,6 +201,8 @@ it("stages without writing, preserves separate crops and exports the adjusted ve
   await click("选中本页配对照片");
   await input("RAW 左", "10");
   await input("RAW 去暖雾强度", "16");
+  await input("RAW 区域高宽比", "30");
+  await input("RAW 蓝天去灰", "28");
   await click("压低高光");
   await click("套用到所选 · 2");
   await click("P2 · darktable 微调");
@@ -211,8 +215,8 @@ it("stages without writing, preserves separate crops and exports the adjusted ve
   const calls = saves();
   expect(calls).toHaveLength(2);
   expect(calls[1][0]).toContain("source_key=" + "2".repeat(64));
-  expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ crop_left: 10, veil: 16, highlights: -45, output: "full" });
-  expect(JSON.parse(String(calls[1][1]?.body))).toMatchObject({ crop_left: 0, veil: 0, highlights: -45, exposure: 1.2 });
+  expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ crop_left: 10, veil: 16, veil_aspect: 30, sky: 28, highlights: -45, output: "full" });
+  expect(JSON.parse(String(calls[1][1]?.body))).toMatchObject({ crop_left: 0, veil: 0, veil_aspect: 100, sky: 28, highlights: -45, exposure: 1.2 });
   expect(button("批量生成并保存 · 0").disabled).toBe(true);
   vi.mocked(exportDeveloped).mockResolvedValueOnce(new Blob());
   await click("打包本批成片");
@@ -275,6 +279,11 @@ it("counts only matching versions and compares two saved works across pages with
   await click("对比两个版本");
   expect([...host.querySelectorAll(".work-viewer img")].map(img => img.getAttribute("src"))).toEqual(
     [b, a].map(v => "/api/developed/" + v.id));
+  await click("V1 · darktable 与 JPG");
+  expect([...host.querySelectorAll(".work-viewer img")].map(img => img.getAttribute("src"))).toEqual(
+    ["/api/developed/" + a.id, "/api/thumbnails/1?size=1280"]);
+  await click("两版并排");
+  expect(host.querySelector(".work-viewer img")?.getAttribute("src")).toBe("/api/developed/" + b.id);
   expect(developRaw).not.toHaveBeenCalled();
   await act(() => host.querySelector<HTMLButtonElement>('[role=dialog] [aria-label="关闭"]')!.click());
   await click("同源版本");
@@ -342,4 +351,110 @@ it("offers five manual airshow starting points without rendering or changing the
   }
   expect(saves()).toHaveLength(0);
   expect(developRaw).not.toHaveBeenCalled();
+});
+
+it("limits exposure and colour deltas, rejects clipped or very different scenes", () => {
+  const tone = (v: number) => measure(new Uint8ClampedArray([v,v,v,255]))!;
+  const ref = tone(160);
+  const propose = (v: number) => compare(2, "P2", initial.darktable, ref, tone(v));
+  expect(propose(100).after?.exposure).toBe(1.1);
+  expect(propose(160).after).toBeUndefined();
+  expect(propose(225).after!.exposure).toBeLessThan(.5);
+  expect(propose(255).reason).toContain("中间调");
+  expect(propose(40).reason).toContain("差异");
+  const cool = measure(new Uint8ClampedArray([120, 130, 140, 255]));
+  expect(compare(1, "A", initial.darktable, ref, cool).after?.warmth).toBe(15);
+});
+
+function mockPixels() {
+  const close = vi.fn();
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ close })));
+  const colors = [[155,155,155,255], [122,120,118,255]];
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => ({
+    drawImage: vi.fn(), getImageData: () => ({data: new Uint8ClampedArray(colors.shift()!)})
+  }) as unknown as CanvasRenderingContext2D);
+  return close;
+}
+
+it("matches real draft previews only on request and applies only checked suggestions to the open draft", async () => {
+  const close = mockPixels();
+  await mount(["darktable"], true);
+  await click("选中本页配对照片");
+  await click("套用到所选 · 2");
+  await click("P2 · darktable 微调");
+  await input("RAW 去暖雾强度", "8");
+  await click("更新本张草稿");
+  expect(developRaw).not.toHaveBeenCalled();
+  await click("分析临时预览");
+  expect(developRaw).toHaveBeenNthCalledWith(1,1,expect.objectContaining({output:"preview"}),"1".repeat(64));
+  expect(developRaw).toHaveBeenNthCalledWith(2,2,expect.objectContaining({output:"preview",veil:8}),"2".repeat(64));
+  expect(close).toHaveBeenCalledTimes(2);
+  expect(button("更新勾选草稿 · 0").disabled).toBe(true);
+  expect(button("批量生成并保存 · 2").disabled).toBe(true);
+  const value = (label: string) => host.querySelector<HTMLInputElement>('[aria-label="RAW ' + label + '"]')!.value;
+  expect(value("曝光")).toBe("0.5");
+  await act(() => host.querySelector<HTMLInputElement>(".match-list input")!.click());
+  await click("更新勾选草稿 · 1");
+  expect(Number(value("曝光"))).toBeGreaterThan(.5);
+  expect(value("去暖雾强度")).toBe("8");
+  await click("P1 · darktable 微调");
+  expect(value("曝光")).toBe("0.5");
+  expect(saves()).toHaveLength(0);
+});
+
+it("stopping or losing the preview leaves the whole draft set unchanged", async () => {
+  mockPixels();
+  await mount(["darktable"], true);
+  await click("选中本页配对照片");
+  await click("套用到所选 · 2");
+  let finish!: () => void;
+  vi.mocked(developRaw).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(new Blob()); }));
+  await click("分析临时预览");
+  await click("本张完成后停止");
+  await act(() => finish());
+  expect(developRaw).toHaveBeenCalledOnce();
+  expect(host.textContent).toContain("已停止分析");
+  vi.mocked(developRaw).mockResolvedValueOnce(new Blob()).mockRejectedValueOnce(new Error("来源变更"));
+  await click("分析临时预览");
+  expect(host.textContent).toContain("分析中止，草稿保持不变");
+  expect(host.querySelector(".match-list")).toBeNull();
+  expect(button("批量生成并保存 · 2").disabled).toBe(false);
+  expect(saves()).toHaveLength(0);
+});
+
+it("loads older presets with neutral flight settings and retains the local mask", async () => {
+  const old = { ...initial.darktable, contrast: 9 } as Record<string, number>;
+  for (const k of ["sky","texture","shadow_lift","veil_aspect"]) delete old[k];
+  window.localStorage.setItem("tangerine-raw-presets-v1-darktable", JSON.stringify([{name:"旧预设",values:old}]));
+  await mount(["darktable"], true);
+  await input("RAW 蓝天去灰", "42");
+  await input("RAW 区域高宽比", "25");
+  const menu = host.querySelector<HTMLSelectElement>('[aria-label="本机修图预设"]')!;
+  await act(() => { menu.value="旧预设"; menu.dispatchEvent(new Event("change",{bubbles:true})); });
+  expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 蓝天去灰"]')?.value).toBe("0");
+  expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 区域高宽比"]')?.value).toBe("25");
+  expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 对比度"]')?.value).toBe("9");
+});
+
+it("marks only one local final per source and keeps revisions and same-name works independent", async () => {
+  await mount([], true);
+  const approve = vi.fn(() => false);
+  vi.stubGlobal("confirm", approve);
+  const items = [work("a"), work("b",2), { ...work("c"), source_key:"5".repeat(64) }];
+  vi.mocked(getJson).mockResolvedValueOnce({ count: 3, items });
+  await click("作品库 · 2");
+  const marks = () => [...host.querySelectorAll<HTMLButtonElement>(".work-info button[aria-pressed]")];
+  const flags = () => marks().map(b => b.getAttribute("aria-pressed"));
+  await act(() => marks()[0].click());
+  await act(() => marks()[2].click());
+  await act(() => marks()[1].click());
+  expect(flags()).toEqual(["true","false","true"]);
+  expect(approve).toHaveBeenCalledOnce();
+  approve.mockReturnValue(true);
+  await act(() => marks()[1].click());
+  expect(flags()).toEqual(["false","true","true"]);
+  await act(() => marks()[1].click());
+  expect(flags()).toEqual(["false","false","true"]);
+  expect(saves()).toHaveLength(0);
+  expect(exportDeveloped).not.toHaveBeenCalled();
 });
