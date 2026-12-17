@@ -10,6 +10,8 @@ from .database import connect_readonly
 
 class ImportCheck(BaseModel):
     source: str = Field(min_length=1, max_length=2048)
+    raw_source: str = Field(default='', max_length=2048)
+    folder_albums: bool = False
 
 
 class ImportStart(BaseModel):
@@ -64,7 +66,7 @@ def create_import_router(get_settings, manager):
     @router.post('/api/imports/check', status_code=202)
     def check(request: ImportCheck):
         try:
-            return manager.start_import_check(request.source)
+            return manager.start_import_check(request.source, request.raw_source, request.folder_albums)
         except (ValueError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
 

@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -69,6 +70,144 @@ class ImportTests(unittest.TestCase):
         self.assertTrue(unrelated.exists())
         self.assertEqual(query_albums(self.settings.database_path,20,0)['items'][0]['archive_state'],'filed')
         self.assertEqual(self.db.execute('PRAGMA foreign_key_check').fetchall(),[])
+
+    def test_selected_jpegs_use_external_raw_and_keep_folder_albums(self):
+        selected = self.root / 'selected'
+        for folder, name in [('Day/A','00001_X'), ('Day/B','Y')]:
+            (selected / folder).mkdir(parents=True)
+            Image.new('RGB',(8,8)).save(selected / folder / (name+'.JPG'))
+        raw = self.source/'series'/'00001_X.RAF'
+        raw.parent.mkdir()
+        raw.write_bytes(b'unique')
+        (self.source/'Y.RAF').write_bytes(b'one')
+        (raw.parent/'Y.NEF').write_bytes(b'two')
+        job = ingest.new_job(self.db, self.settings, str(selected), str(self.source), True)
+        ingest.inspect(self.db, self.settings, job, lambda *_: None)
+        self.assertEqual((job['matched_raw'],job['ambiguous_raw']), (1,1))
+        self.assertEqual(len(job['items']),3)
+        self.assertFalse((selected/'Day/A/00001_X.RAF').exists())
+        self.copy_index(job)
+        self.assertEqual(raw.read_bytes(), b'unique')
+        self.assertEqual(job['capture_count'], 2)
+        for key, folder in job['folders'].items():
+            plan = album_archive.preview(self.db, self.settings, folder['id'])
+            self.assertEqual(plan['capture_count'], 1)
+            self.assertEqual(plan['file_count'], 2 if key.endswith('A') else 1)
+        again = ingest.new_job(self.db, self.settings, str(selected), str(self.source), True)
+        ingest.inspect(self.db, self.settings, again, lambda *_: None)
+        self.assertEqual(again['folders'], {})
+        self.assertEqual(again['duplicate_count'], 3)
+
+    def test_reused_number_must_match_the_jpeg_beside_the_raw(self):
+        selected = self.root / "picked"
+        selected.mkdir()
+        pick = selected / "A.JPG"
+        Image.new("RGB", (12, 12), "blue").save(pick)
+
+        def check():
+            job = ingest.new_job(self.db, self.settings, str(selected), str(self.source))
+            ingest.inspect(self.db, self.settings, job, lambda *_: None)
+            return job
+
+        rejected = check()
+        self.assertEqual(rejected["ambiguous_raw"], 1)
+        self.assertEqual(len(rejected["items"]), 1)
+        pick.write_bytes((self.source / "A.JPG").read_bytes())
+        paired = check()
+        self.assertEqual(paired["matched_raw"], 1)
+        self.assertEqual(paired["filename_only"], 0)
+
+    def test_pool_cannot_be_library_and_cannot_import_unselected_files(self):
+        with self.assertRaises(ValueError):
+            ingest.new_job(self.db, self.settings, str(self.source), str(self.photos))
+        selected = self.source/'picked'
+        selected.mkdir()
+        Image.new('RGB',(8,8)).save(selected/'unknown.jpg')
+        job = ingest.new_job(self.db, self.settings, str(selected), str(self.source))
+        ingest.inspect(self.db, self.settings, job, lambda *_: None)
+        self.assertEqual(job['missing_raw'],1)
+        self.assertEqual(len(job['items']),1)
+
+    def test_large_manifest_groups_companions_even_when_listed_apart(self):
+        files = [{'relative': f'{i}.{ext}', 'duplicate_path': None}
+                 for ext in ('jpg', 'nef') for i in range(11139)]
+        ordered, count = ingest._plan_batches(files, {'.jpg', '.nef'})
+        self.assertEqual(count, 3)
+        self.assertEqual([sum(i['batch'] == n for i in ordered) for n in (1, 2, 3)],
+                         [10000, 10000, 2278])
+        for a, b in zip(ordered[::2], ordered[1::2], strict=True):
+            self.assertEqual(a['batch'], b['batch'])
+            self.assertEqual(a['relative'][:-4], b['relative'][:-4])
+
+    def test_split_keeps_companions_and_resumes_from_persisted_receipts(self):
+        (self.source/'A.JPG.xmp').write_bytes(b'sidecar')
+        with patch.object(ingest, 'BATCH_FILES', 4):
+            job = self.preview()
+        self.assertEqual(job['batch_count'], 2)
+        self.assertEqual([i['batch'] for i in job['items']], [1,1,1,1,2,2])
+        self.assertEqual(job['required_bytes'], 2*job['total_bytes'])
+        ingest.prepare(self.db,self.settings,job,None,'Split','日常')
+
+        def stop(index, total, phase, done, size):
+            if index == 4 and '复制校验' in phase:
+                raise OSError('interrupted')
+
+        with self.assertRaisesRegex(OSError,'interrupted'):
+            ingest.copy_files(self.db,self.settings,job,stop)
+        job = ingest.load(self.db,job['id'])
+        first = Path(job['items'][0]['target'])
+        stamp = first.stat().st_ino
+        self.assertFalse(Path(job['items'][4]['target']).exists())
+        ingest.copy_files(self.db,self.settings,job,lambda *_:None)
+        self.assertEqual(first.stat().st_ino,stamp)
+        ingest.index_files(self.db,self.settings,job,lambda *_:None)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM import_checkpoints').fetchone()[0],0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM scan_runs').fetchone()[0],2)
+        self.assertEqual(job['file_count'],6)
+
+    def test_resume_rechecks_source_even_if_its_size_and_timestamp_are_unchanged(self):
+        job = self.preview()
+        ingest.prepare(self.db, self.settings, job, None, "Recover", "日常")
+
+        def stop(index, total, phase, done, size):
+            if index == 1 and "复制校验" in phase:
+                raise OSError("interrupted")
+
+        with self.assertRaises(OSError):
+            ingest.copy_files(self.db, self.settings, job, stop)
+        job = ingest.load(self.db, job["id"])
+        item = job["items"][0]
+        source = Path(item["source"])
+        original = source.read_bytes()
+        source.write_bytes(b"!" * len(original))
+        os.utime(source, ns=(item["mtime"], item["mtime"]))
+        with self.assertRaisesRegex(ValueError, "来源内容变化"):
+            ingest.copy_files(self.db, self.settings, job, lambda *_: None)
+        self.assertEqual(Path(item["target"]).read_bytes(), original)
+
+    def test_partial_file_checkpoint_and_changed_copy_conflict(self):
+        job = self.preview()
+        ingest.prepare(self.db,self.settings,job,None,'Retry','日常')
+        with self.assertRaises(OSError):
+            ingest.copy_files(self.db,self.settings,job,lambda *_: (_ for _ in ()).throw(OSError()))
+        job = ingest.load(self.db,job['id'])
+        ingest.copy_files(self.db,self.settings,job,lambda *_:None)
+        target = Path(job['items'][0]['target'])
+        target.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, '目标冲突'):
+            ingest.copy_files(self.db,self.settings,job,lambda *_:None)
+        self.assertEqual(target.read_bytes(),b'changed')
+
+    def test_schema37_upgrade_keeps_existing_job_and_verified_backup(self):
+        job = self.preview()
+        self.db.executescript("""DROP TABLE import_checkpoints; DROP TABLE camera_offsets;
+                                  UPDATE schema_info SET version=37;""")
+        upgraded = connect(self.settings.database_path)
+        self.addCleanup(upgraded.close)
+        self.assertEqual(ingest.load(upgraded, job['id']),job)
+        self.assertEqual(upgraded.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+        self.assertEqual(upgraded.execute('PRAGMA foreign_key_check').fetchall(), [])
+        self.assertEqual(len(list(self.settings.workspace.rglob('*pre-schema38-from37*'))),1)
 
     def test_duplicate_family_does_not_split_pair_and_reimport_skips(self):
         job = self.preview(); self.copy_index(job)

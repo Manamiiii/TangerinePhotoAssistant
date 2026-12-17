@@ -14,12 +14,12 @@ class ImportTaskMixin:
             self._state = type(self._state)(id=job['id'], status='paused', stage='import-workflow',
                 message='导入尚未完成，请在导入新照片中继续', result={'import_id': job['id']})
 
-    def start_import_check(self, source):
+    def start_import_check(self, source, raw_source='', folder_albums=False):
         with self._lock:
             if self._state.status in {'running', 'paused'}:
                 raise ValueError('请先完成当前后台任务')
             with closing(connect(self.settings.database_path)) as db:
-                job = ingest.new_job(db, self.settings, source)
+                job = ingest.new_job(db, self.settings, source, raw_source, folder_albums)
             self._state = type(self._state)(id=job['id'], status='running', stage='import-workflow',
                 message='正在检查来源目录…', result={'import_id': job['id']})
         Thread(target=self._run_import_job, args=(job['id'],), daemon=True).start()

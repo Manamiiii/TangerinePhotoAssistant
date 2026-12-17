@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..camera_clock import offsets, shifted
 from ..database import connect_readonly
 from ..insights import review_condition_sql
 
@@ -175,17 +176,29 @@ def query_library_captures(
                 GROUP BY members.group_id
             ) group_stats ON group_stats.group_id=sg.id
         """
+        corrections = offsets(connection)
+        time_expr = "c.captured_at"
+        if corrections:
+            def adjusted(value, event, model):
+                result = shifted(value, corrections.get((event, (model or "").strip()), 0))
+                return result.replace(" ", "T", 1) if result else result
+
+            connection.create_function("album_clock", 3, adjusted, deterministic=True)
+            time_expr = """album_clock(c.captured_at, ec.event_id, COALESCE(NULLIF(TRIM(f.camera_model),''),
+                (SELECT MAX(raw.camera_model) FROM capture_files link JOIN files raw
+                 ON raw.id=link.file_id WHERE link.capture_id=c.id)))"""
         ordering = {
             "oldest": "c.captured_at IS NULL, c.captured_at ASC, c.id ASC",
             "name": "c.stem COLLATE NOCASE ASC, c.id ASC",
             "rating": "cr.user_rating IS NULL, cr.user_rating DESC, c.captured_at DESC, c.id DESC",
         }.get(sort, "c.captured_at IS NULL, c.captured_at DESC, c.id DESC")
+        ordering = ordering.replace("c.captured_at", time_expr)
         # A selective model JSON predicate is already the expensive part; do not
         # repeat it in an additional ID page query for that path.
         defer_hydration = not collapse_groups and not model_problem
         page_filter = "AND c.id IN (SELECT id FROM page_ids)" if defer_hydration else ""
         select_sql = f"""
-            SELECT c.id, c.stem, c.captured_at, c.pairing_status,
+            SELECT c.id, c.stem, c.captured_at, {time_expr} AS sort_time, c.pairing_status,
                    f.camera_model, f.lens_model, e.id AS album_id,
                    e.proposed_name AS album_name, e.category,
                    cr.user_rating, cr.user_pick, cr.user_reject, cr.user_note,
@@ -214,6 +227,7 @@ def query_library_captures(
                 "name": "stem COLLATE NOCASE ASC, id ASC",
                 "rating": "user_rating IS NULL, user_rating DESC, captured_at DESC, id DESC",
             }.get(sort, "captured_at IS NULL, captured_at DESC, id DESC")
+            outer_ordering = outer_ordering.replace("captured_at", "sort_time")
             collapsed_sql = f"""
                 WITH matched AS ({select_sql}),
                 summaries AS (
@@ -267,6 +281,7 @@ def query_library_captures(
         items = []
         for row in rows:
             item = dict(row)
+            item.pop("sort_time")
             item["thumbnail_url"] = f"/api/thumbnails/{item['id']}?size=640"
             if collapse_groups:
                 item["item_type"] = (

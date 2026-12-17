@@ -12,6 +12,7 @@ from pathlib import PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
+from .camera_clock import offsets, shifted
 from .database import transaction
 from .inventory import utc_now
 
@@ -446,13 +447,15 @@ def simultaneous_edges(models: list[str | None], times: list[datetime], gap_seco
 def plan_bursts(connection: sqlite3.Connection, gap_seconds: float) -> BurstPlan:
     events = connection.execute("SELECT id FROM events ORDER BY id").fetchall()
     burst_groups: BurstPlan = []
+    corrections = offsets(connection)
 
     for event in events:
         rows = connection.execute(
             """
             SELECT
                 c.id, c.parent_relative, c.stem, c.captured_at,
-                MAX(f.camera_model) AS camera_model
+                COALESCE(MAX(CASE WHEN cf.role='jpeg' THEN NULLIF(TRIM(f.camera_model),'') END),
+                         MAX(f.camera_model)) AS camera_model
             FROM event_captures ec
             JOIN captures c ON c.id = ec.capture_id
             JOIN capture_files cf ON cf.capture_id = c.id
@@ -466,12 +469,14 @@ def plan_bursts(connection: sqlite3.Connection, gap_seconds: float) -> BurstPlan
         timelines: dict[tuple[str, bool], list[CaptureRecord]] = defaultdict(list)
         for row in rows:
             camera = (row["camera_model"] or "").strip() or None
+            # Keep the original shooting day as a hard boundary even across midnight.
+            corrected = shifted(row["captured_at"], corrections.get((event["id"], camera), 0))
             timelines[row["captured_at"][:10], bool(camera)].append(
                 CaptureRecord(
                     id=row["id"],
                     parent_relative=row["parent_relative"],
                     stem=row["stem"],
-                    captured_at=row["captured_at"],
+                    captured_at=corrected,
                     camera_model=camera,
                 )
             )

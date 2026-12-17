@@ -24,3 +24,6 @@
 
 .import-steps li { color: var(--muted); }
 .import-steps li[aria-current=step] { color: var(--orange); }
+
+.import-folders { grid-column: 1 / -1; border-top: 1px solid var(--line); }
+.import-folders .import-consent { margin: 12px 0 0; }

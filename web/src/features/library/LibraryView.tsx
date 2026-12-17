@@ -1,3 +1,4 @@
+import { AlbumClocks } from "./AlbumClocks";
 import { AlbumFiles } from "../imports/AlbumFiles";
 import { AlbumCollections } from "./AlbumCollections";
 import { AlbumArchive } from "./AlbumArchive";
@@ -558,6 +559,7 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
       </section>}
       {activeAlbumId || collectionId ? <>
         {activeAlbumId && <><AlbumWorkspaceHeader name={activeAlbum?.name ?? "相册照片"} category={activeAlbum?.category ?? "相册"} summary={`${numberFormat.format(activeAlbum?.capture_count ?? library?.count ?? 0)} 张照片`} counts={albumWorkspaceCounts} current="library" back={leaveAlbum} openPhotos={() => undefined} openBursts={() => openAlbumBursts(activeAlbumId)} openQuality={() => openAlbumQuality(activeAlbumId)} />
+        <AlbumClocks key={`clock-${activeAlbumId}`} albumId={activeAlbumId} refresh={refreshLibrary} disabled={!task || task.status==="running" || task.status==="paused"} />
         <AlbumArchive key={activeAlbumId} albumId={activeAlbumId} task={task} onStarted={acceptTask} /><AlbumFiles key={`files-${activeAlbumId}`} albumId={activeAlbumId} task={task} /></>}
         <PhotoLibraryView library={library} pageState={pageState} filters={filters} query={query} updateQuery={updateQuery} openCapture={openCapture} openGroup={openGroup} editGrouping={editGrouping} exportPhotos={exportPhotos} assignToAlbum={assignToAlbum} batchTag={batchTag} batchReview={batchReview} changePage={changePage} changePageSize={changePageSize} albumContext refreshLibrary={refreshLibrary} />
       </> : <>

@@ -8,7 +8,7 @@ from typing import Any, Protocol
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from . import album_archive
+from . import album_archive, camera_clock
 from .albums import (
     AlbumConflictError,
     AlbumError,
@@ -43,6 +43,16 @@ class AlbumTaskManager(Protocol):
     def start(self, album_id: int) -> dict[str, Any]: ...
     def preview_album_archive(self, album_id: int) -> dict[str, Any]: ...
     def start_album_archive(self, plan_id: str, confirmation: str) -> dict[str, Any]: ...
+
+
+class ClockChange(BaseModel):
+    model: str = Field(min_length=1, max_length=256)
+    seconds: int = Field(ge=-86400, le=86400, strict=True)
+    previous: int = Field(ge=-86400, le=86400, strict=True)
+
+
+class ClockChanges(BaseModel):
+    changes: list[ClockChange] = Field(min_length=1, max_length=256)
 
 
 class EventUpdateRequest(BaseModel):
@@ -141,6 +151,26 @@ def create_album_router(
             except AlbumConflictError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"id": collection_id}
+
+    @router.get("/api/albums/{album_id}/clocks")
+    def clocks(album_id: int):
+        with closing(connect_readonly(get_settings().database_path)) as db:
+            try:
+                return camera_clock.album_clocks(db, album_id)
+            except ValueError as exc:
+                raise HTTPException(404, str(exc)) from exc
+
+    @router.put("/api/albums/{album_id}/clocks")
+    def save_clocks(album_id: int, request: ClockChanges):
+        if manager.snapshot()["status"] in {"running", "paused"}:
+            raise HTTPException(409, "请先完成后台任务")
+        if len({c.model for c in request.changes}) != len(request.changes):
+            raise HTTPException(422, "相机不能重复")
+        with closing(connect(get_settings().database_path)) as db:
+            try:
+                return camera_clock.update_offsets(db, album_id, request.changes)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
 
     @router.post("/api/structure/rebuild")
     def rebuild_event_structure() -> dict[str, int]:

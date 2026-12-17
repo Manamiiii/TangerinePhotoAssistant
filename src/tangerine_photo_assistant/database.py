@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 SUPPORTED_SCHEMA_VERSIONS = frozenset(range(1, SCHEMA_VERSION + 1))
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 
@@ -108,6 +108,14 @@ def connect(path: Path) -> sqlite3.Connection:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             data_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS import_checkpoints (
+            job_id TEXT NOT NULL REFERENCES import_jobs(id) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL,
+            phase TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            PRIMARY KEY (job_id, ordinal)
         );
 
         CREATE TABLE IF NOT EXISTS album_files (
@@ -274,6 +282,13 @@ def connect(path: Path) -> sqlite3.Connection:
             event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
             parent_relative TEXT NOT NULL,
             PRIMARY KEY (event_id, parent_relative)
+        );
+
+        CREATE TABLE IF NOT EXISTS camera_offsets (
+            event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            seconds INTEGER NOT NULL CHECK(seconds BETWEEN -86400 AND 86400),
+            PRIMARY KEY(event_id, model)
         );
 
         CREATE TABLE IF NOT EXISTS event_captures (

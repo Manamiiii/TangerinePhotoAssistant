@@ -36,7 +36,7 @@ it("defaults to a new album, requires consent, and submits through the system AP
   await act(()=>{
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(name,"2026-10-01 · 回家");
     name.dispatchEvent(new Event("input",{bubbles:true}));
-    (host.querySelector('input[type=checkbox]') as HTMLInputElement).click();
+    (host.querySelector('fieldset input[type=checkbox]') as HTMLInputElement).click();
   });
   expect(button("复制并导入").disabled).toBe(false);
   await act(()=>button("复制并导入").click());
@@ -78,4 +78,27 @@ it("exposes a paused batch recovery action and readable failure",async()=>{
   expect(host.textContent).toContain("存储卡已断开");
   await act(()=>button("继续此批导入").click());
   expect(getJson).toHaveBeenCalledWith("/api/imports/batch/start",expect.objectContaining({method:"POST"}));
+});
+
+it("previews optional folder albums and RAW issues without authorizing a copy", async () => {
+  sessionStorage.setItem("import-source","E:\\Picks");
+  const preview = {...job, folder_albums:true, batch_count:3, folders:{a:{name:"飞行表演",count:2}},
+    raw_source:"E:\\Copies", matched_raw:1, ambiguous_raw:2, missing_raw:3};
+  vi.mocked(getJson).mockImplementation(async url => url.startsWith("/api/imports?")
+    ? {items:[preview],count:1} as never : preview as never);
+  await render();
+  expect(host.textContent).toContain("飞行表演");
+  expect(host.textContent).toContain("同名待核对 2 组");
+  expect(host.textContent).toContain("分为 3 批");
+  expect(host.querySelector("input[type=radio]")).toBeNull();
+  await act(()=>{
+    host.querySelector<HTMLInputElement>(".import-folders input[type=checkbox]")!.click();
+    const field = host.querySelector(".import-folders input[placeholder]")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,"E:\\Copies");
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  expect(button("复制并导入").disabled).toBe(true);
+  await act(()=>button("检查这批文件").click());
+  expect(getJson).toHaveBeenCalledWith("/api/imports/check",expect.objectContaining({
+    body:JSON.stringify({source:"E:\\Picks",raw_source:"E:\\Copies",folder_albums:true})}));
 });

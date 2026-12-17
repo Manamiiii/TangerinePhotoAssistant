@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { exportDeveloped } from "../../api";
 import { useUnsavedChanges } from "../../unsavedChanges";
-import { noCrop, type Draft } from "../details/RawAdjustments";
+import { localValues, noCrop, type Draft } from "../details/RawAdjustments";
 import { names, saveRaw, type Engine, type Version } from "../details/RawDevelopmentPanel";
 import type { LibraryCapture } from "../library/types";
 
@@ -53,8 +53,11 @@ export function useRawBatch(onExport: () => void) {
     update(entries.map(e => {
       if (!affected.includes(e)) return e;
       const { crop_top, crop_left, crop_right, crop_bottom } = e.draft?.parameters ?? noCrop;
-      const parameters = single || copyCrop || e.photo.id === current ? draft.parameters
-        : { ...draft.parameters, crop_top, crop_left, crop_right, crop_bottom };
+      const parameters = single || e.photo.id === current ? draft.parameters : {
+        ...draft.parameters,
+        ...(copyCrop ? {} : { crop_top, crop_left, crop_right, crop_bottom }),
+        ...localValues(e.draft?.parameters),
+      };
       return { ...e, draft: { engine: draft.engine, parameters } };
     }));
     setMessage("已暂存 " + affected.length + " 张。点击批次中的照片可微调，尚未生成成片。");

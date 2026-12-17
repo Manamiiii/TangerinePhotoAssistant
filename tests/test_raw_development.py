@@ -54,6 +54,24 @@ class RawTests(unittest.TestCase):
         self.scan()
         self.request = raw.DevelopRequest(engine="darktable", exposure=.7, contrast=15)
 
+    def test_translucent_foreground_is_local_optional_and_after_crop(self):
+        sky = (80, 135, 205)
+        haze = (110, 143, 193)
+        sample = Image.new("RGB", (200, 100), haze)
+        for engine in ("darktable", "alcedo"):
+            req = raw.DevelopRequest(engine=engine, exposure=0, crop_left=25)
+            plain = raw._finish(sample, req)
+            self.assertEqual(plain.getpixel((30, 50)), haze)
+            adjusted = raw._finish(sample, req.model_copy(update={"veil": 20, "veil_x": 20, "veil_radius": 30}))
+            self.assertEqual(adjusted.size, (150, 100))
+            self.assertEqual(adjusted.getpixel((30, 50)), sky)
+            self.assertEqual(adjusted.getpixel((120, 50)), haze)
+            self.assertTrue(80 < adjusted.getpixel((55, 50))[0] < 110)
+            self.assertEqual(sample.getpixel((80, 50)), haze)
+        for bad in ({"veil": 51}, {"veil_y": 101}, {"veil_radius": 0}):
+            with self.assertRaises(ValueError):
+                raw.DevelopRequest(engine="alcedo", exposure=0, **bad)
+
     def scan(self):
         with closing(connect(self.settings.database_path)) as db:
             scan_library(db, self.settings)

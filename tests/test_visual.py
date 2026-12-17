@@ -80,6 +80,38 @@ class VisualAnalysisTests(unittest.TestCase):
         rebuild_structure(db, 3.0)
         return settings, db
 
+    def test_album_clock_corrects_order_and_bursts_without_changing_exif(self):
+        from tangerine_photo_assistant.album_routes import ClockChange
+        from tangerine_photo_assistant.camera_clock import update_offsets
+        from tangerine_photo_assistant.queries.library import query_library_captures
+
+        settings, db = self._catalog([
+            ("活动", "A001", "A", "2026-08-06T10:00:00"),
+            ("活动", "B070", "B", "2026-08-06T09:51:36"),
+            ("其他", "C071", "B", "2026-08-06T09:51:37"),
+        ])
+        album = db.execute("""SELECT event_id FROM event_captures ec JOIN captures c
+                             ON c.id=ec.capture_id WHERE c.stem='B070'""").fetchone()[0]
+        def order(collapsed=False):
+            return [r["stem"] for r in query_library_captures(
+                settings.database_path, 5, 0, sort="oldest", collapse_groups=collapsed)["items"]]
+        self.assertEqual(order(), ["B070", "C071", "A001"])
+        change = ClockChange(model="B", seconds=505, previous=0)
+        update_offsets(db, album, [change])
+        with self.assertRaises(ValueError):
+            update_offsets(db, album, [change])
+        self.assertEqual(order(), ["C071", "A001", "B070"])
+        self.assertEqual(order(True), order())
+        self.assertEqual(query_library_captures(
+            settings.database_path, 1, 1, sort="oldest", album_id=album)["items"][0]["stem"], "B070")
+        self.assertEqual(analyze_visuals(db)["captures_in_similarity_groups"], 2)
+        self.assertEqual(db.execute("SELECT MAX(offset_ms) FROM burst_captures").fetchone()[0], 1000)
+        self.assertEqual(db.execute("SELECT captured_at FROM captures WHERE stem='B070'").fetchone()[0],
+                         "2026-08-06T09:51:36")
+        update_offsets(db, album, [ClockChange(model="B", seconds=0, previous=505)])
+        self.assertEqual(order()[0], "B070")
+        self.assertEqual(plan_bursts(db, 3.0), [])
+
     def test_full_visual_refresh_joins_existing_camera_sequences_and_preserves_edits(self):
         settings, db = self._catalog([
             ("航展", "DSC001", "A", "2026-08-06T09:00:00+08:00"),

@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import timedelta
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -302,7 +303,8 @@ def _multi_camera_edges(captures: list[sqlite3.Row], overrides: dict) -> set[int
         block = captures[start:i]
         edges.update(start + pos for pos in simultaneous_edges(
             [r["camera_model"] for r in block],
-            [camera_clock(r["captured_at"]) for r in block], gap,
+            [camera_clock(captures[0]["captured_at"]) + timedelta(milliseconds=r["offset_ms"])
+             for r in block], gap,
         ))
         if i < len(captures):
             start = i + int(skip)
@@ -316,10 +318,11 @@ def rebuild_similarity_groups(
 ) -> dict[str, int]:
     rows = connection.execute(
         """
-        SELECT bc.burst_id, bc.capture_id, bc.sequence_index, vf.dhash64,
+        SELECT bc.burst_id, bc.capture_id, bc.sequence_index, bc.offset_ms, vf.dhash64,
                vf.mean_r, vf.mean_g, vf.mean_b, b.grouping_method, c.captured_at, c.stem,
                CASE WHEN b.camera_model IS NULL THEN (
-                   SELECT TRIM(MAX(f.camera_model)) FROM capture_files cf
+                   SELECT COALESCE(MAX(CASE WHEN cf.role='jpeg' THEN NULLIF(TRIM(f.camera_model),'') END),
+                                   TRIM(MAX(f.camera_model))) FROM capture_files cf
                    JOIN files f ON f.id=cf.file_id WHERE cf.capture_id=bc.capture_id
                ) ELSE b.camera_model END AS camera_model
         FROM burst_captures bc

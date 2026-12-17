@@ -172,6 +172,7 @@ it("keeps presets per engine, preserves local crop and never runs automatically"
   await mount(["darktable", "alcedo"], true);
   await input("RAW 色温 · 冷 / 暖", "18");
   await input("RAW 左", "15");
+  await input("RAW 去暖雾强度", "25");
   await input("预设名称", "晴天");
   await click("保存预设");
   await click("Alcedo Studio");
@@ -180,11 +181,13 @@ it("keeps presets per engine, preserves local crop and never runs automatically"
   await click("darktable");
   await click("重置参数");
   await input("RAW 左", "10");
+  await input("RAW 去暖雾强度", "8");
   await act(() => {
     options().value = "晴天";
     options().dispatchEvent(new Event("change", { bubbles: true }));
   });
   expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 左"]')?.value).toBe("10");
+  expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 去暖雾强度"]')?.value).toBe("8");
   expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 色温 · 冷 / 暖"]')?.value).toBe("18");
   expect(saves()).toHaveLength(0);
   expect(developRaw).not.toHaveBeenCalled();
@@ -195,6 +198,7 @@ it("stages without writing, preserves separate crops and exports the adjusted ve
   await mount(["darktable", "alcedo"], true);
   await click("选中本页配对照片");
   await input("RAW 左", "10");
+  await input("RAW 去暖雾强度", "16");
   await click("压低高光");
   await click("套用到所选 · 2");
   await click("P2 · darktable 微调");
@@ -207,8 +211,8 @@ it("stages without writing, preserves separate crops and exports the adjusted ve
   const calls = saves();
   expect(calls).toHaveLength(2);
   expect(calls[1][0]).toContain("source_key=" + "2".repeat(64));
-  expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ crop_left: 10, highlights: -45, output: "full" });
-  expect(JSON.parse(String(calls[1][1]?.body))).toMatchObject({ crop_left: 0, highlights: -45, exposure: 1.2 });
+  expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ crop_left: 10, veil: 16, highlights: -45, output: "full" });
+  expect(JSON.parse(String(calls[1][1]?.body))).toMatchObject({ crop_left: 0, veil: 0, highlights: -45, exposure: 1.2 });
   expect(button("批量生成并保存 · 0").disabled).toBe(true);
   vi.mocked(exportDeveloped).mockResolvedValueOnce(new Blob());
   await click("打包本批成片");
@@ -318,4 +322,24 @@ it("loads an off-page work against its own RAW without writing or rendering", as
   expect(exportDeveloped).not.toHaveBeenCalled();
   await click("生成预览");
   expect(developRaw).toHaveBeenCalledWith(55, expect.objectContaining({ engine: "darktable" }), item.source_key);
+});
+
+it("offers five manual airshow starting points without rendering or changing the local adjustment", async () => {
+  await mount(["alcedo"], true);
+  await click("Alcedo Studio");
+  await input("RAW 去暖雾强度", "12");
+  await input("RAW 曝光", "0.8");
+  const menu = host.querySelector<HTMLSelectElement>('[aria-label="航展试调"]')!;
+  expect(menu.options).toHaveLength(6);
+  for (const [index, shadows] of [12, 10, 40, 16, 8].entries()) {
+    await act(() => {
+      menu.selectedIndex = index + 1;
+      menu.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 阴影"]')?.value).toBe(String(shadows));
+    expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 去暖雾强度"]')?.value).toBe("12");
+    expect(host.querySelector<HTMLInputElement>('[aria-label="RAW 曝光"]')?.value).toBe("0.8");
+  }
+  expect(saves()).toHaveLength(0);
+  expect(developRaw).not.toHaveBeenCalled();
 });

@@ -38,6 +38,10 @@ class DevelopRequest(BaseModel):
     tint: int = Field(default=0, ge=-100, le=100)
     denoise: int = Field(default=0, ge=0, le=100)
     recovery: int = Field(default=0, ge=0, le=100)
+    veil: int = Field(default=0, ge=0, le=50)
+    veil_x: int = Field(default=50, ge=0, le=100)
+    veil_y: int = Field(default=50, ge=0, le=100)
+    veil_radius: int = Field(default=35, ge=5, le=100)
     crop_left: int = Field(default=0, ge=0, le=45)
     crop_top: int = Field(default=0, ge=0, le=45)
     crop_right: int = Field(default=0, ge=0, le=45)
@@ -65,6 +69,27 @@ def _shoulder(stops: float) -> list[int]:
         encoded = 12.92 * y if y <= .0031308 else 1.055 * y ** (1 / 2.4) - .055
         table.append(round(255 * encoded))
     return table
+
+
+def _reduce_warm_veil(image: Image.Image, req: DevelopRequest) -> Image.Image:
+    """Approximate a translucent warm foreground. Work only inside the feathered area."""
+    w, h = image.size
+    x, y = round(w * req.veil_x / 100), round(h * req.veil_y / 100)
+    r = max(1, round(max(w, h) * req.veil_radius / 100))
+    box = max(0, x - r), max(0, y - r), min(w, x + r), min(h, y + r)
+    patch = image.crop(box)
+    alpha = req.veil / 100
+    corrected = patch.point([
+        max(0, min(255, round((v - alpha * tint) / (1 - alpha))))
+        for tint in (230, 175, 145) for v in range(256)
+    ])
+    # Pillow's radial gradient reaches 255 at the corners of the square.
+    mask = Image.radial_gradient("L").point([
+        round(255 * max(0, 1 - (v / 180) ** 2) ** 2) for v in range(256)
+    ])
+    bounds = tuple((v - center + r) * 128 / r for v, center in zip(box, (x, y, x, y), strict=True))
+    image.paste(corrected, box, mask.resize(patch.size, Image.Resampling.BILINEAR, bounds))
+    return image
 
 
 def _finish(image: Image.Image, req: DevelopRequest) -> Image.Image:
@@ -100,7 +125,7 @@ def _finish(image: Image.Image, req: DevelopRequest) -> Image.Image:
             round(i + delta * i * (1 - i / 255))
             for delta in offsets for i in range(256)
         ])
-    return image
+    return _reduce_warm_veil(image, req) if req.veil else image
 
 
 class DevelopmentError(Exception):
