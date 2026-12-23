@@ -485,9 +485,11 @@ def index_files(db: sqlite3.Connection, settings: Settings, job: dict, progress)
         sequence = {}
         for capture, owner in sorted(captures.items()):
             if owner not in sequence:
+                # Acquire the SQLite writer before reading the sequence. A concurrent
+                # review must not invalidate a deferred transaction's read snapshot.
+                db.execute("UPDATE events SET status='confirmed' WHERE id=?", (owner,))
                 sequence[owner] = db.execute('''SELECT COALESCE(MAX(sequence_index),-1)
                     FROM event_captures WHERE event_id=?''', (owner,)).fetchone()[0]
-                db.execute("UPDATE events SET status='confirmed' WHERE id=?", (owner,))
             sequence[owner] += 1
             db.execute('''INSERT INTO event_captures(event_id,capture_id,sequence_index)
                           VALUES(?,?,?) ON CONFLICT(event_id,capture_id) DO NOTHING''',

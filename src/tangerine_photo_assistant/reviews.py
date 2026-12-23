@@ -20,6 +20,54 @@ class CaptureReviewNotFoundError(CaptureReviewError):
 SELECTION_REASONS = frozenset({"动作差异", "表情差异", "构图差异", "关键瞬间", "叙事补充"})
 
 
+def can_review_during_filing(
+    connection: sqlite3.Connection,
+    locked_album_ids: Sequence[int],
+    capture_ids: Sequence[int],
+    *,
+    group_id: int | None = None,
+    session_id: int | None = None,
+) -> bool:
+    """Only confirmed, filed photos outside all destinations may be reviewed."""
+    if session_id is not None:
+        session = connection.execute(
+            "SELECT group_id FROM selection_sessions WHERE id=?", (session_id,)
+        ).fetchone()
+        if session is None:
+            return False
+        group_id = session[0]
+    ids = set(capture_ids)
+    if group_id is not None:
+        members = {row[0] for row in connection.execute(
+            "SELECT capture_id FROM similarity_group_captures WHERE group_id=?", (group_id,)
+        )}
+        if not members or not ids.issubset(members):
+            return False
+        ids = members
+    if not ids:
+        return False
+    locked = set(locked_album_ids)
+    ordered = sorted(ids)
+    for start in range(0, len(ordered), 500):
+        chunk = ordered[start:start + 500]
+        rows = connection.execute(
+            f"""SELECT ec.capture_id, ec.event_id, e.status, f.present, f.relative_path
+                FROM event_captures ec JOIN events e ON e.id=ec.event_id
+                JOIN capture_files cf ON cf.capture_id=ec.capture_id
+                JOIN files f ON f.id=cf.file_id
+                WHERE ec.capture_id IN ({','.join('?' for _ in chunk)})""", chunk,
+        )
+        seen = set()
+        for cid, album, status, present, relative in rows:
+            if (album in locked or status != "confirmed" or not present or not relative
+                    or relative.replace(chr(92), "/").startswith("待整理/")):
+                return False
+            seen.add(cid)
+        if len(seen) != len(chunk):
+            return False
+    return True
+
+
 def batch_update_capture_reviews(
     connection: sqlite3.Connection,
     capture_ids: Sequence[int],

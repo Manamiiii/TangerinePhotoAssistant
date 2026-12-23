@@ -21,7 +21,7 @@ class ImportTaskMixin:
             with closing(connect(self.settings.database_path)) as db:
                 job = ingest.new_job(db, self.settings, source, raw_source, folder_albums)
             self._state = type(self._state)(id=job['id'], status='running', stage='import-workflow',
-                message='正在检查来源目录…', result={'import_id': job['id']})
+                message='正在检查来源目录…', result={'import_id': job['id']}, review_locked_album_ids=[])
         Thread(target=self._run_import_job, args=(job['id'],), daemon=True).start()
         return self.snapshot()
 
@@ -38,8 +38,10 @@ class ImportTaskMixin:
                     ingest.prepare(db, self.settings, job, album_id, name, category)
                 elif job['state'] not in ingest.ACTIVE:
                     raise ValueError('该批次无需继续导入')
+            owners = {item.get('album_id', job['album_id']) for item in job['items'] if not item['skip']}
             self._state = type(self._state)(id=job_id, status='running', stage='import-workflow',
-                message='正在继续导入…', result={'import_id': job_id})
+                message='正在继续导入…', result={'import_id': job_id},
+                review_locked_album_ids=sorted(owners) if owners and None not in owners else None)
         Thread(target=self._run_import_job, args=(job_id,), daemon=True).start()
         return self.snapshot()
 

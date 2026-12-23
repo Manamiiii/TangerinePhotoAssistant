@@ -16,8 +16,17 @@ export type Task = {
   eta_seconds: number | null;
   failure_count: number;
   pausable: boolean;
+  review_locked_album_ids?: number[] | null;
   result: { scan_run_id?: number; album_id?: number; assigned_count?: number } | null;
 };
+
+export function isFilingTask(task: Task | null) {
+  return task?.stage === "album-archive" || task?.stage === "import-workflow";
+}
+
+export function completedAlbumToOpen(task: Task | null) {
+  return task?.status === "complete" && !isFilingTask(task) ? task.result?.album_id : undefined;
+}
 
 export function taskReceipt(task: Task) {
   return `${task.id ?? "none"}:${task.status}`;

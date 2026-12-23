@@ -523,6 +523,18 @@ function App() {
       } catch (reason) {
         if (reviewVersions.current.get(captureId) === version) {
           pushToast("error", `保存失败：${(reason as Error).message}`);
+          // The current detail and comparison stay open across a library refresh.
+          // Reconcile optimistic stars with the actual saved review on rejection.
+          try {
+            const saved = await getJson<CaptureDetail>(`/api/captures/${captureId}`, { cache: "no-store" });
+            if (reviewVersions.current.get(captureId) === version) {
+              applyReview(captureId, {
+                user_rating: saved.user_rating, user_pick: Boolean(saved.user_pick),
+                user_reject: Boolean(saved.user_reject), user_note: saved.user_note,
+                selection_reasons: saved.selection_reasons,
+              });
+            }
+          } catch { /* Keep the original write error visible. */ }
           await refreshLibrary("review");
         }
       }

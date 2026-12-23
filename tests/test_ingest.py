@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -291,6 +292,88 @@ class ImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'已有入库照片'):
             ingest.inspect(self.db,self.settings,job,lambda *_:None)
 
+    def test_other_filed_album_can_be_reviewed_through_import_and_archive(self):
+        # Two already filed albums. Appending to the second must also lock its old photos.
+        def filed(name, color):
+            source = self.root / name
+            source.mkdir()
+            Image.new('RGB', (24, 24), color).save(source / 'photo.jpg')
+            job = self.preview(source)
+            self.copy_index(job)
+            album = job['album_id']
+            self.db.execute("UPDATE events SET proposed_name=? WHERE id=?", (name, album))
+            self.db.commit()
+            plan = album_archive.preview(self.db, self.settings, album)
+            album_archive.prepare(self.db, self.settings, plan['id'], '归档 ' + name)
+            album_archive.execute(self.db, self.settings, plan, lambda *_: None)
+            return album, self.db.execute(
+                'SELECT capture_id FROM event_captures WHERE event_id=?', (album,)
+            ).fetchone()[0]
+
+        other, free = filed('Other', 'blue')
+        target, busy = filed('Target', 'green')
+        job = self.preview()
+        with TestClient(create_app(self.config), base_url='http://127.0.0.1') as client:
+            session = client.get('/api/session').json()
+            headers = {session['header']: session['token']}
+
+            def wait_complete():
+                for _ in range(500):
+                    task = client.get('/api/tasks/current').json()
+                    if task['status'] != 'running':
+                        self.assertEqual(task['status'], 'complete', task)
+                        return
+                    time.sleep(.01)
+                self.fail('worker still active')
+
+            def review_while_running(module, method, url, payload, stars):
+                started, release = Event(), Event()
+                original = getattr(module, method)
+
+                def hold(*args, **kwargs):
+                    started.set()
+                    if not release.wait(15):
+                        raise TimeoutError()
+                    return original(*args, **kwargs)
+
+                with patch.object(module, method, hold):
+                    try:
+                        response = client.post(url, json=payload, headers=headers)
+                        self.assertEqual(response.status_code, 202, response.text)
+                        self.assertTrue(started.wait(10))
+                        self.assertEqual(response.json()['review_locked_album_ids'], [target])
+                        path = f'/api/reviews/{free}'
+                        self.assertEqual(client.put(path, json={'user_rating': 1}).status_code, 403)
+                        ok = client.put(path, json={'user_rating': stars}, headers=headers)
+                        self.assertEqual(ok.status_code, 200, ok.text)
+                        ok = client.put('/api/reviews/batch', headers=headers,
+                                        json={'capture_ids': [free], 'selection': 'picked'})
+                        self.assertEqual(ok.status_code, 200, ok.text)
+                        self.assertEqual(client.put(f'/api/reviews/{busy}', headers=headers,
+                                                    json={'user_rating': 1}).status_code, 409)
+                        mixed = client.put('/api/reviews/batch', headers=headers,
+                                           json={'capture_ids': [free, busy], 'rating': 1})
+                        self.assertEqual(mixed.status_code, 409)
+                        self.assertEqual(client.post('/api/scan', json={'album_id': other},
+                                                     headers=headers).status_code, 409)
+                    finally:
+                        release.set()
+                    wait_complete()
+                self.assertEqual(tuple(self.db.execute(
+                    'SELECT user_rating,user_pick FROM capture_reviews WHERE capture_id=?', (free,)
+                ).fetchone()), (stars, 1))
+                self.assertIsNone(self.db.execute(
+                    'SELECT 1 FROM capture_reviews WHERE capture_id=?', (busy,)
+                ).fetchone())
+
+            review_while_running(ingest, 'index_files', f'/api/imports/{job["id"]}/start',
+                                 {'confirmed': True, 'album_id': target}, 4)
+            plan = album_archive.preview(self.db, self.settings, target)
+            review_while_running(album_archive, 'execute', f'/api/albums/{target}/archive/execute',
+                                 {'plan_id': plan['id'], 'confirmation': '归档 Target'}, 5)
+            self.assertEqual(client.put(f'/api/reviews/{busy}', headers=headers,
+                                        json={'user_rating': 3}).status_code, 200)
+
     def test_api_recovery_auth_and_write_exclusion(self):
         job=self.preview()
         ingest.prepare(self.db,self.settings,job,None,'Test album','日常')
@@ -299,6 +382,7 @@ class ImportTests(unittest.TestCase):
         with TestClient(create_app(self.config),base_url='http://127.0.0.1') as client:
             self.assertEqual(client.post('/api/imports/check',json={'source':str(self.source)}).status_code,403)
             session=client.get('/api/session').json();headers={session['header']:session['token']}
+            self.assertEqual(client.put('/api/reviews/1',json={'user_rating':5},headers=headers).status_code,409)
             self.assertEqual(client.post('/api/scan',json={'album_id':job['album_id']},headers=headers).status_code,409)
             self.assertEqual(client.post(f'/api/imports/{job["id"]}/start',json={'confirmed':False},headers=headers).status_code,422)
             response=client.post(f'/api/imports/{job["id"]}/start',json={'confirmed':True},headers=headers)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Task } from "./components/TaskCard";
+import { completedAlbumToOpen, type Task } from "./components/TaskCard";
 import { createTaskMonitor, taskNeedsRefresh } from "./taskMonitor";
 
 function task(status: Task["status"], id: string | null = "a"): Task {
@@ -12,6 +12,13 @@ function pending() {
   const promise = new Promise<Task>((done) => { resolve = done; });
   return { promise, resolve };
 }
+it("keeps the current album and position when background filing completes", () => {
+  const complete = { ...task("complete"), result: { album_id: 42 } };
+  for (const stage of ["album-archive", "import-workflow"]) {
+    expect(completedAlbumToOpen({ ...complete, stage })).toBeUndefined();
+  }
+  expect(completedAlbumToOpen({ ...complete, stage: "scan" })).toBe(42);
+});
 function fixture(read = vi.fn<(signal: AbortSignal) => Promise<Task>>().mockResolvedValue(task("idle", null))) {
   const apply = vi.fn(); const refresh = vi.fn(); const error = vi.fn();
   let visible = true;

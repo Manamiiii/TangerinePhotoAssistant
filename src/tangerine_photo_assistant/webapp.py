@@ -142,6 +142,7 @@ from .reviews import (
     CaptureReviewNotFoundError,
     batch_update_capture_reviews,
     begin_selection_session,
+    can_review_during_filing,
     save_capture_review,
 )
 from .settings import Settings, editable_config, save_editable_config
@@ -190,6 +191,7 @@ class TaskState:
     failure_count: int = 0
     pausable: bool = False
     result: dict[str, Any] | None = None
+    review_locked_album_ids: list[int] | None = None
 
 
 class AiStartRequest(BaseModel):
@@ -499,6 +501,7 @@ class ScanTaskManager(ImportTaskMixin):
             with closing(connect_readonly(self.settings.database_path)) as connection:
                 plan = album_archive.prepare(connection, self.settings, plan_id, confirmation)
             self._state = TaskState(id=plan_id, status='running', stage='album-archive',
+                                    review_locked_album_ids=[plan['album_id']],
                                     message='正在归档相册：复制并校验照片', total=len(plan['items']))
         Thread(target=self._run_album_archive, args=(plan,), daemon=True).start()
         return self.snapshot()
@@ -1833,6 +1836,25 @@ def create_app(
         allowed_hosts=["127.0.0.1", "localhost", "[::1]"],
     )
 
+    def filing_conflict(request: Request, state: dict[str, Any]) -> str | None:
+        stage, status = state.get("stage"), state["status"]
+        if stage not in {"import-workflow", "album-archive"} or status not in {"running", "paused"}:
+            return None
+        path = request.url.path
+        if status == "running" and state.get("review_locked_album_ids") is not None and (
+            (request.method == "PUT" and re.fullmatch(r"/api/reviews/(?:batch|[0-9]+)", path))
+            or (request.method == "POST" and re.fullmatch(r"/api/similarity-groups/[0-9]+/selection-session", path))
+        ):
+            # The typed handlers validate every affected photo under write_gate.
+            return None
+        if stage == "import-workflow":
+            if status == "paused" and path == f"/api/imports/{state['id']}/start":
+                return None
+            return "请先完成当前导入，再执行此操作"
+        if path.endswith("/archive/preview") or (status == "paused" and path.endswith("/archive/execute")):
+            return None
+        return "请先完成相册归档，再执行此操作"
+
     @app.middleware("http")
     async def protect_local_writes(request: Request, call_next: Any) -> Response:
         nonlocal exporting_photos
@@ -1850,15 +1872,8 @@ def create_app(
                 return JSONResponse(status_code=409, content={'detail': manager.archive_recovery_error})
             if request.url.path != "/api/system/desktop/shutdown" and pending_restore_path(settings.workspace / "Equipment" / "inventory.json").exists():
                 return JSONResponse(status_code=409, content={'detail': '人工数据恢复尚待核对，已暂停写入；请保留备份并重启应用'})
-            if (state.get('stage') == 'import-workflow' and state['status'] in {'running', 'paused'}
-                    and not (state['status'] == 'paused' and request.url.path == f"/api/imports/{state['id']}/start")):
-                return JSONResponse(status_code=409, content={'detail': '请先完成当前导入；其他写入暂时暂停'})
-            if state.get('stage') == 'album-archive' and state['status'] in {'running', 'paused'}:
-                allowed = request.url.path.endswith('/archive/preview') or (
-                    state['status'] == 'paused' and request.url.path.endswith('/archive/execute')
-                )
-                if not allowed:
-                    return JSONResponse(status_code=409, content={'detail': '请先完成相册归档；当前暂停其他写入操作'})
+            if conflict := filing_conflict(request, state):
+                return JSONResponse(status_code=409, content={"detail": conflict})
         if request.method not in SAFE_HTTP_METHODS and request.url.path in {
             '/api/tasks/current/cancel', '/api/migration/runs/current/pause',
             '/api/detail-data/backfill/pause', '/api/ai/runs/current/pause',
@@ -1875,15 +1890,8 @@ def create_app(
                     return JSONResponse(status_code=409, content={'detail': manager.archive_recovery_error})
                 if request.url.path != "/api/system/desktop/shutdown" and pending_restore_path(settings.workspace / "Equipment" / "inventory.json").exists():
                     return JSONResponse(status_code=409, content={'detail': '人工数据恢复尚待核对，已暂停写入；请保留备份并重启应用'})
-                if (state.get('stage') == 'import-workflow' and state['status'] in {'running', 'paused'}
-                        and not (state['status'] == 'paused' and request.url.path == f"/api/imports/{state['id']}/start")):
-                    return JSONResponse(status_code=409, content={'detail': '请先完成当前导入；其他写入暂时暂停'})
-                if state.get('stage') == 'album-archive' and state['status'] in {'running', 'paused'}:
-                    allowed = request.url.path.endswith('/archive/preview') or (
-                        state['status'] == 'paused' and request.url.path.endswith('/archive/execute')
-                    )
-                    if not allowed:
-                        return JSONResponse(status_code=409, content={'detail': '请先完成相册归档；当前暂停其他写入操作'})
+                if conflict := filing_conflict(request, state):
+                    return JSONResponse(status_code=409, content={"detail": conflict})
                 if service_control is not None and service_control.draining:
                     return JSONResponse(status_code=503, content={"detail": "服务正在安全重启"})
                 path = request.url.path
@@ -3431,10 +3439,24 @@ def create_app(
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    def guard_reviews(
+        connection: sqlite3.Connection, ids: list[int], *,
+        group_id: int | None = None, session_id: int | None = None,
+    ) -> None:
+        state = manager.snapshot()
+        if state["stage"] not in {"import-workflow", "album-archive"} or state["status"] not in {"running", "paused"}:
+            return
+        locked = state.get("review_locked_album_ids")
+        if state["status"] != "running" or locked is None or not can_review_during_filing(
+            connection, locked, ids, group_id=group_id, session_id=session_id,
+        ):
+            raise HTTPException(409, "本次选择包含正在处理或尚未归档的照片，未保存任何更改。请在其他已归档相册中选片。")
+
     @app.put("/api/reviews/batch")
     def update_reviews_batch(request: BatchReviewUpdateRequest) -> dict[str, Any]:
         connection = connect(settings.database_path)
         try:
+            guard_reviews(connection, request.capture_ids)
             affected = batch_update_capture_reviews(
                 connection,
                 request.capture_ids,
@@ -3453,6 +3475,7 @@ def create_app(
     def update_review(capture_id: int, request: ReviewUpdateRequest) -> dict[str, Any]:
         connection = connect(settings.database_path)
         try:
+            guard_reviews(connection, [capture_id], session_id=request.selection_session_id)
             save_capture_review(
                 connection,
                 capture_id,
@@ -3475,6 +3498,7 @@ def create_app(
     def start_selection_session(group_id: int) -> dict[str, Any]:
         connection = connect(settings.database_path)
         try:
+            guard_reviews(connection, [], group_id=group_id)
             return begin_selection_session(connection, group_id)
         except CaptureReviewNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

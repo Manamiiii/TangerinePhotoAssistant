@@ -12,7 +12,7 @@ import { useLibraryPrefetch } from "./useLibraryPrefetch";
 import { getJson } from "../../api";
 import { ModalShell } from "../../components/ModalShell";
 import { AlbumWorkspaceHeader, CollectionScopeTabs, Pagination, type AlbumWorkspaceCounts } from "../../components/Navigation";
-import { TaskCard, type Task } from "../../components/TaskCard";
+import { completedAlbumToOpen, isFilingTask, TaskCard, type Task } from "../../components/TaskCard";
 import { formatBytes, formatDate, formatFileSize, numberFormat } from "../../formatters";
 import type { ReviewPayload } from "../analysis/types";
 import type { Overview } from "../overview/types";
@@ -26,7 +26,7 @@ import type { EventItem, EventsResponse, LibraryCapturesResponse, LibraryFilters
 function isLibraryTask(task: Task | null) {
   if (!task || task.status === "idle") return false;
   const stage = task.stage.toLocaleLowerCase();
-  return task.stage === "album-archive" || ["indexing", "metadata", "pairing", "structure"].includes(stage) || /图库更新|核对文件|扫描|相册/.test(task.message);
+  return isFilingTask(task) || ["indexing", "metadata", "pairing", "structure"].includes(stage) || /图库更新|核对文件|扫描|相册/.test(task.message);
 }
 
 const archiveLabels = { unknown: "归档状态待核对", pending: "归档未完成", inbox: "待归档", mixed: "部分待归档", filed: "待整理目录外", empty: "暂无照片" };
@@ -544,13 +544,18 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
     setUpdateOpen(false);
   };
   useEffect(() => {
-    const completedAlbumId = task?.status === "complete" ? task.result?.album_id : null;
+    const completedAlbumId = completedAlbumToOpen(task);
     if (completedAlbumId) showAlbum(completedAlbumId);
-  }, [task?.status, task?.result?.album_id]);
+  }, [task?.stage, task?.status, task?.result?.album_id]);
   return (
     <>
       {!activeAlbumId && !collectionId && <div className="library-navigation workspace-view-nav"><CollectionScopeTabs scope={section === "photos" ? "all" : "albums"} setScope={(scope) => setSection(scope === "all" ? "photos" : "albums")} /><div className="library-maintenance"><button className="toolbar-button primary" onClick={openImport}>导入新照片</button><span>上次更新 {formatDate(overview?.latest_scan?.finished_at)}</span><button className="toolbar-button" onClick={openUpdate} disabled={task?.status === "running"}>{task?.status === "running" ? "正在更新" : "更新已有文件索引"}</button></div></div>}
-      <TaskCard task={isLibraryTask(task) ? task : null} cancel={task?.stage === "album-archive" ? undefined : cancelTask} />
+      <TaskCard task={isLibraryTask(task) ? task : null} cancel={isFilingTask(task) ? undefined : cancelTask} />
+      {isFilingTask(task) && task?.status === "running" && task.review_locked_album_ids && (
+        <p className="muted">{activeAlbumId && task.review_locked_album_ids.includes(activeAlbumId)
+          ? "正在处理本相册，请稍后再打星或标记。其他已归档相册可以正常选片。"
+          : "后台正在处理照片。其他已归档相册可以正常打星和标记，任务完成后会留在当前页面。"}</p>
+      )}
       {collectionId && <section className="panel collection-heading">
         <button className="toolbar-button" onClick={leaveAlbum}>返回相册</button>
         <h3>{collection?.name ?? (filters ? "相册集已不存在" : "正在读取相册集…")}</h3>

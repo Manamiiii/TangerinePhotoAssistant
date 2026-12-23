@@ -12,6 +12,7 @@ build/
 *.egg-info/
 
 # Local configuration and runtime data
+/.codex-attachments/
 config.toml
 AGENTS.local.md
 *.toml.backup-*
