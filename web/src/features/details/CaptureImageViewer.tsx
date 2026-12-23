@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import { readOriginalJpeg } from "../../api";
 import { changeZoom, fittedTransform, imageIsReady, previewUrl } from "./viewerState";
 
 // The owner keys this component by photo identity. A cached onLoad must never be
@@ -30,21 +31,93 @@ function PreviewImage({ url, alt, style }: { url: string; alt: string; style: CS
   </>;
 }
 
-export function CaptureImageViewer({ url, name, immersive, paired, controls, rawLabel }: {
+const modeKey = "tangerine-viewer-jpeg-mode";
+function initialMode() {
+  try { return localStorage.getItem(modeKey) !== "fast"; } catch { return true; }
+}
+
+export function CaptureImageViewer({ url, name, immersive, paired, controls, rawLabel, originalId }: {
   url: string; name: string; immersive: boolean; paired: boolean;
+  originalId?: number;
   rawLabel?: string;
   controls: ReactNode;
 }) {
   const [transform, setTransform] = useState(fittedTransform);
   const container = useRef<HTMLDivElement | null>(null);
+  const [high, setHigh] = useState(initialMode);
+  const [requested, setRequested] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [fullUrl, setFullUrl] = useState("");
+  const [nativeSize, setNativeSize] = useState<{ width: number; height: number } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [native, setNative] = useState(false);
+  const [pixelZoom, setPixelZoom] = useState(1);
+  const loadFull = originalId != null && (requested || (immersive && high));
+  const ready = loadFull && !!nativeSize && !!fullUrl && !failed;
+  const atNative = ready && native;
+  const displayedZoom = atNative ? pixelZoom : transform.zoom;
+
+  useEffect(() => {
+    if (!loadFull || originalId == null) return;
+    const controller = new AbortController();
+    let objectUrl = "";
+    const timer = window.setTimeout(async () => {
+      try {
+        const blob = await readOriginalJpeg(originalId, controller.signal);
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setFullUrl(objectUrl);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    }, requested ? 0 : 550);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      setFullUrl("");
+      setNativeSize(null);
+      setFailed(false);
+    };
+  }, [loadFull, originalId, attempt]);
+  useEffect(() => {
+    const element = container.current;
+    if (!element || !nativeSize) return;
+    const measure = () => {
+      const fit = Math.min(element.clientWidth / nativeSize.width, element.clientHeight / nativeSize.height);
+      if (fit > 0) setPixelZoom(1 / (fit * (window.devicePixelRatio || 1)));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [nativeSize]);
   const drag = useRef<{ pointerId: number; startX: number; startY: number; x: number; y: number } | null>(null);
   const releaseDrag = useCallback(() => {
     const pointer = drag.current?.pointerId;
     drag.current = null;
     if (pointer != null && container.current?.hasPointerCapture(pointer)) container.current.releasePointerCapture(pointer);
   }, []);
-  const fit = useCallback(() => { releaseDrag(); setTransform(fittedTransform); }, [releaseDrag]);
+  const fit = useCallback(() => { releaseDrag(); setNative(false); setTransform(fittedTransform); }, [releaseDrag]);
   useEffect(fit, [immersive, fit]);
+  const choose = (next: boolean) => {
+    try { localStorage.setItem(modeKey, next ? "high" : "fast"); } catch { /* session only */ }
+    setHigh(next);
+    setRequested(next && !immersive);
+    fit();
+  };
+  const toggleNative = () => {
+    if (native && !failed) { fit(); return; }
+    if (failed) { setFailed(false); setAttempt(value => value + 1); }
+    if (!loadFull) setRequested(true);
+    setNative(true);
+    setTransform(fittedTransform);
+  };
+  const zoom = useCallback((delta: number) => {
+    releaseDrag();
+    setNative(false);
+    setTransform(current => changeZoom(atNative ? { ...current, zoom: pixelZoom } : current, delta, pixelZoom));
+  }, [releaseDrag, atNative, pixelZoom]);
   useEffect(() => {
     const element = container.current;
     if (!element || !immersive) return;
@@ -53,16 +126,18 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
     const wheel = (event: WheelEvent) => {
       if ((event.target as HTMLElement).closest("button, .detail-view-controls") || event.deltaY === 0) return;
       event.preventDefault();
-      releaseDrag();
-      setTransform((current) => changeZoom(current, event.deltaY < 0 ? .25 : -.25));
+      zoom(event.deltaY < 0 ? .25 : -.25);
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
-  }, [immersive, releaseDrag]);
-  const zoom = (delta: number) => { releaseDrag(); setTransform((current) => changeZoom(current, delta)); };
-  return <div ref={container} className={`detail-image ${transform.zoom > 1 ? "zoomed" : ""}`}
+  }, [immersive, zoom]);
+  const style = { transform: `translate(${transform.x}px, ${transform.y}px) scale(${displayedZoom})` };
+  return <div ref={container} className={`detail-image ${displayedZoom > 1 ? "zoomed" : ""}`}
+    onDoubleClick={event => {
+      if (originalId && !(event.target as HTMLElement).closest("button, .detail-view-controls")) toggleNative();
+    }}
     onPointerDown={(event) => {
-      if (transform.zoom <= 1 || event.button !== 0 || (event.target as HTMLElement).closest("button, .detail-view-controls")) return;
+      if (displayedZoom <= 1 || event.button !== 0 || (event.target as HTMLElement).closest("button, .detail-view-controls")) return;
       event.currentTarget.setPointerCapture(event.pointerId);
       drag.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x: transform.x, y: transform.y };
     }}
@@ -72,12 +147,29 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
       setTransform((value) => ({ ...value, x: current.x + event.clientX - current.startX, y: current.y + event.clientY - current.startY }));
     }}
     onPointerUp={releaseDrag} onPointerCancel={releaseDrag} onLostPointerCapture={() => { drag.current = null; }}>
-    <PreviewImage key={url} url={url} alt={`${name} 大图预览`} style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})` }} />
+    <PreviewImage key={url} url={url} alt={`${name} 大图预览`} style={{ ...style, visibility: ready ? "hidden" : "visible" }} />
+    {loadFull && fullUrl && <img className="viewer-original" draggable={false} src={fullUrl} alt={`${name} 原图`}
+      style={{ ...style, visibility: ready ? "visible" : "hidden" }}
+      onLoad={e => setNativeSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
+      onError={() => setFailed(true)} />}
     {(paired || rawLabel) && <span className="raw-badge">{rawLabel ?? "JPG + RAW"}</span>}
     <div className="detail-view-controls">
-      {immersive && <><button onClick={fit}>适应</button><button aria-label="缩小" disabled={transform.zoom <= 1} onClick={() => zoom(-.25)}>−</button>
-        <span className="detail-zoom-value" aria-label="缩放比例">{Math.round(transform.zoom * 100)}%</span>
-        <button aria-label="放大" disabled={transform.zoom >= 6} onClick={() => zoom(.25)}>＋</button></>}
+      {originalId != null && <>
+        {immersive && <div className="viewer-mode" role="group" aria-label="画质">
+          <button aria-pressed={!high} onClick={() => choose(false)}>快速预览</button>
+          <button aria-pressed={high} onClick={() => choose(true)}>高清原图</button>
+        </div>}
+        <span className="viewer-source" role="status">{failed ? "原图不可用 · 预览中" :
+          ready ? `原图 ${nativeSize.width}×${nativeSize.height}` : loadFull ? "预览中 · 正在载入原图" : "预览"}</span>
+        <button onClick={toggleNative} aria-pressed={atNative} title="双击图片切换原始像素与适应窗口">
+          {failed ? "重试原图" : atNative ? "返回适应" : "原图 1:1"}
+        </button>
+      </>}
+      {immersive && <><button onClick={fit}>适应</button><button aria-label="缩小" disabled={displayedZoom <= 1} onClick={() => zoom(-.25)}>−</button>
+        <span className="detail-zoom-value" aria-label={ready ? "原图像素比例" : "相对适应窗口的缩放比例"}>
+          {Math.round(displayedZoom * 100 / (ready ? pixelZoom : 1))}%
+        </span>
+        <button aria-label="放大" disabled={displayedZoom >= Math.max(6, pixelZoom)} onClick={() => zoom(.25)}>＋</button></>}
       {controls}
     </div>
   </div>;

@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readOriginalJpeg } from "../../api";
+import { CaptureImageViewer } from "./CaptureImageViewer";
+
+vi.mock("../../api", () => ({ readOriginalJpeg: vi.fn() }));
+let root: Root;
+let host: HTMLDivElement;
+const render = (id: number) => act(() => root.render(
+  <CaptureImageViewer key={id} originalId={id} url={`/thumb/${id}`} name="sample" paired immersive controls={null} />
+));
+const click = (label: string) => act(() => [...host.querySelectorAll("button")].find(b => b.textContent === label)!.click());
+const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(600); });
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const preferences = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => preferences.get(key) ?? null,
+    setItem: (key: string, value: string) => preferences.set(key, value),
+  });
+  vi.useFakeTimers();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("URL", { createObjectURL: vi.fn(() => "blob:jpg"), revokeObjectURL: vi.fn() });
+  vi.mocked(readOriginalJpeg).mockResolvedValue(new Blob(["photo"]));
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+it("skips fast flips, swaps only after decoding, and releases the original on navigation", async () => {
+  await render(1);
+  await render(2);
+  await tick();
+  expect(readOriginalJpeg).toHaveBeenCalledTimes(1);
+  expect(readOriginalJpeg).toHaveBeenCalledWith(2, expect.any(AbortSignal));
+  const photo = host.querySelector<HTMLImageElement>(".viewer-original")!;
+  expect(photo.style.visibility).toBe("hidden");
+  Object.defineProperties(photo, { naturalWidth: { value: 8256 }, naturalHeight: { value: 5504 } });
+  Object.defineProperties(host.firstElementChild!, { clientWidth: { value: 2064 }, clientHeight: { value: 1376 } });
+  await act(() => { photo.dispatchEvent(new Event("load")); });
+  expect(host.textContent).toContain("8256×5504");
+  await click("原图 1:1");
+  expect(photo.style.transform).toContain("scale(4)");
+  expect(host.textContent).toContain("100%");
+  await render(3);
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:jpg");
+  expect(vi.mocked(readOriginalJpeg).mock.calls[0][1].aborted).toBe(true);
+});
+
+it("remembers fast mode, permits one-off native viewing and leaves the preview on failure", async () => {
+  await render(1);
+  await click("快速预览");
+  await render(2);
+  await tick();
+  expect(readOriginalJpeg).not.toHaveBeenCalled();
+  vi.mocked(readOriginalJpeg).mockRejectedValueOnce(new Error("offline"));
+  await click("原图 1:1");
+  await tick();
+  expect(host.textContent).toContain("原图不可用");
+  expect(host.querySelector("img")!.style.visibility).toBe("visible");
+  await click("重试原图");
+  await tick();
+  expect(host.querySelector(".viewer-original")).toBeTruthy();
+  await render(3);
+  await tick();
+  expect(readOriginalJpeg).toHaveBeenCalledTimes(2);
+});

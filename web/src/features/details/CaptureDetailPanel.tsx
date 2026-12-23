@@ -324,10 +324,11 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
       {navigating && <span className="detail-navigation-loading" role="status">正在切换照片…</span>}
       <section className={`detail-panel ${showImmersiveInfo ? "show-immersive-info" : ""}`} onClick={(event) => event.stopPropagation()}>
         <button className="detail-close" onClick={close} aria-label="关闭详情">×</button>
-        <CaptureImageViewer key={detail.id} url={rendered?.url ?? detail.thumbnail_url} name={detail.stem} immersive={immersive}
+        <CaptureImageViewer key={rendered?.url ?? detail.id} url={rendered?.url ?? detail.thumbnail_url} name={detail.stem} immersive={immersive}
+          originalId={!rendered && detail.files.some(file => file.role === "jpeg") ? detail.id : undefined}
           paired={rawCount > 0 && detail.files.some(file => file.role === "jpeg")} rawLabel={rendered?.label} controls={<>
             <button onClick={changeImmersive}>{immersive ? "退出沉浸" : "沉浸查看"}</button>
-            {!immersive && <><button onClick={() => void getJson(`/api/captures/${detail.id}/open`, { method: "POST" })}>打开原图</button><button onClick={() => void getJson(`/api/captures/${detail.id}/reveal`, { method: "POST" })}>文件位置</button></>}
+            {!immersive && <><button onClick={() => void getJson(`/api/captures/${detail.id}/open`, { method: "POST" }).catch(reason => setFullscreenError(reason.message))}>外部打开</button><button onClick={() => void getJson(`/api/captures/${detail.id}/reveal`, { method: "POST" }).catch(reason => setFullscreenError(reason.message))}>文件位置</button></>}
             {immersive && <><button onClick={() => setShowImmersiveInfo((current) => !current)}>{showImmersiveInfo ? "隐藏信息" : "显示信息"}</button><button onClick={() => void changeFullscreen()}>{computerFullscreen ? "退出电脑全屏" : "电脑全屏"}</button></>}
             {fullscreenError && <span className="detail-fullscreen-error" role="alert">{fullscreenError}</span>}
           </>} />

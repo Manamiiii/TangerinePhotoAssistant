@@ -1608,6 +1608,11 @@ h1 { margin: 5px 0 0; font-size: clamp(28px, 3vw, 42px); letter-spacing: -.04em;
 .detail-panel { height: calc(100dvh - 56px); min-height: 0; }
 .detail-copy { min-height: 0; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .detail-image { overflow: hidden; touch-action: none; user-select: none; }
+.detail-image .viewer-original { position: absolute; inset: 0; image-orientation: from-image; }
+.detail-image .detail-view-controls { width: max-content; max-width: calc(100% - 24px); overflow-x: auto; align-items: center; }
+.viewer-mode { display: flex; border: 1px solid #ffffff42; border-radius: 8px; }
+.detail-view-controls button[aria-pressed="true"] { color: #171510; background: #ffd09a; }
+.viewer-source { margin: 0 5px; color: #eee7de; font-size: 11px; white-space: nowrap; }
 .detail-image > img { transform-origin: center; transition: transform .12s ease-out, opacity .12s; will-change: transform; }
 .detail-image.zoomed { cursor: grab; }
 .detail-image.zoomed:active { cursor: grabbing; }

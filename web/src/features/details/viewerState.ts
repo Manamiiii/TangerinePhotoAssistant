@@ -1,8 +1,8 @@
 export type ViewerTransform = { zoom: number; x: number; y: number };
 export const fittedTransform: ViewerTransform = { zoom: 1, x: 0, y: 0 };
 
-export function changeZoom(current: ViewerTransform, delta: number): ViewerTransform {
-  const zoom = Math.max(1, Math.min(6, current.zoom + delta));
+export function changeZoom(current: ViewerTransform, delta: number, nativeZoom = 1): ViewerTransform {
+  const zoom = Math.max(1, Math.min(Math.max(6, nativeZoom), current.zoom + delta));
   return zoom === 1 ? { ...fittedTransform } : { ...current, zoom };
 }
 

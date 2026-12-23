@@ -107,6 +107,28 @@ class ThumbnailCache:
             raise RuntimeError("Invalid thumbnail cache path")
         return target
 
+    def original_jpeg(self, capture_id: int) -> bytes:
+        """Read the indexed JPEG without re-encoding it or caching a full-size copy."""
+        with self._generation_slots:
+            row = self._source(capture_id)
+            path = _resolved_path(Path(row["path"]))
+            if (not path.is_relative_to(_resolved_path(self.settings.originals))
+                    or path.suffix.lower() not in {".jpg", ".jpeg"} or not path.is_file()):
+                raise FileNotFoundError("原图不在当前图库")
+            expected = row["size_bytes"], row["modified_ns"]
+            with path.open("rb") as stream:
+                before = os.fstat(stream.fileno())
+                if (before.st_size, before.st_mtime_ns) != expected:
+                    raise ValueError("Source changed")
+                with Image.open(stream, formats=["JPEG"]) as image:
+                    image.verify()
+                stream.seek(0)
+                data = stream.read(before.st_size)
+                after = os.fstat(stream.fileno())
+                if (after.st_size, after.st_mtime_ns) != expected or len(data) != before.st_size:
+                    raise ValueError("Source changed")
+                return data
+
     def detail(self, capture_id: int, x: int, y: int) -> tuple[bytes, float | None, int, int]:
         """Read a native-scale JPG patch at a point in oriented image coordinates."""
         if not (0 <= x <= 10000 and 0 <= y <= 10000):

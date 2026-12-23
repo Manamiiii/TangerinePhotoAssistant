@@ -2768,6 +2768,21 @@ def create_app(
             background=BackgroundTask(thumbnail_cache.prune_if_due),
         )
 
+    @app.get("/api/captures/{capture_id}/original.jpg")
+    def original_jpeg(capture_id: int, request: Request) -> Response:
+        # The original can contain private EXIF. Require the same local session
+        # even though this read is allowed while another album is being filed.
+        if not secrets.compare_digest(request.headers.get(SESSION_TOKEN_HEADER, ""), session_token):
+            raise HTTPException(403, "Invalid session token")
+        try:
+            data = thumbnail_cache.original_jpeg(capture_id)
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise HTTPException(404, "原图暂时不可用，请检查 JPG 是否在线及索引是否最新") from exc
+        return Response(data, media_type="image/jpeg", headers={
+            "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin",
+            "X-Content-Type-Options": "nosniff",
+        })
+
     @app.get("/api/comparison/{capture_id}/detail")
     def comparison_detail(
         capture_id: int,

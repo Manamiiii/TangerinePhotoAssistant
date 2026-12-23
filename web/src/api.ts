@@ -21,20 +21,20 @@ function loadSessionToken(force = false): Promise<string> {
   return sessionToken;
 }
 
-async function writeOptions(options: RequestInit, forceToken = false): Promise<RequestInit> {
-  if (!isWrite(options)) return options;
+async function sessionOptions(options: RequestInit, forceToken = false): Promise<RequestInit> {
   const headers = new Headers(options.headers);
   headers.set("X-Tangerine-Session", await loadSessionToken(forceToken));
   return { ...options, headers };
 }
 
-async function request(url: string, options?: RequestInit): Promise<Response> {
+async function request(url: string, options?: RequestInit, privateRead = false): Promise<Response> {
   const requestOptions = options ?? {};
-  let response = await fetch(url, await writeOptions(requestOptions));
-  if (response.status === 403 && isWrite(requestOptions)) {
+  const authenticated = privateRead || isWrite(requestOptions);
+  let response = await fetch(url, authenticated ? await sessionOptions(requestOptions) : requestOptions);
+  if (response.status === 403 && authenticated) {
     const body = await response.clone().json().catch(() => ({})) as { detail?: string };
     if (body.detail === "Invalid session token") {
-      response = await fetch(url, await writeOptions(requestOptions, true));
+      response = await fetch(url, await sessionOptions(requestOptions, true));
     }
   }
   if (!response.ok) {
@@ -48,6 +48,12 @@ async function request(url: string, options?: RequestInit): Promise<Response> {
     throw new Error(message || `请求失败：${response.status}`);
   }
   return response;
+}
+
+export async function readOriginalJpeg(id: number, signal: AbortSignal): Promise<Blob> {
+  const response = await request(`/api/captures/${id}/original.jpg`, { cache: "no-store", signal }, true);
+  if (response.headers.get("content-type") !== "image/jpeg") throw new Error("未收到原尺寸 JPG");
+  return response.blob();
 }
 
 export async function getJson<T>(url: string, options?: RequestInit): Promise<T> {

@@ -292,6 +292,30 @@ class ImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'已有入库照片'):
             ingest.inspect(self.db,self.settings,job,lambda *_:None)
 
+    def test_original_jpeg_requires_session_and_matches_the_indexed_file(self):
+        job = self.preview()
+        self.copy_index(job)
+        cid = self.db.execute("SELECT capture_id FROM event_captures WHERE event_id=?",
+                              (job["album_id"],)).fetchone()[0]
+        path = Path(self.db.execute(
+            "SELECT f.path FROM files f JOIN capture_files cf ON cf.file_id=f.id "
+            "WHERE cf.capture_id=? AND cf.role='jpeg'", (cid,)
+        ).fetchone()[0])
+        with TestClient(create_app(self.config), base_url='http://127.0.0.1') as client:
+            session = client.get('/api/session').json()
+            headers = {session['header']: session['token']}
+            url = f'/api/captures/{cid}/original.jpg'
+            self.assertEqual(client.get(url).status_code, 403)
+            result = client.get(url, headers=headers)
+            self.assertEqual(result.status_code, 200, result.text if not result.is_success else '')
+            self.assertEqual(result.content, (self.source / 'A.JPG').read_bytes())
+            self.assertEqual(result.headers['content-type'], 'image/jpeg')
+            self.assertIn('no-store', result.headers['cache-control'])
+            path.write_bytes(b'changed after indexing')
+            self.assertEqual(client.get(url, headers=headers).status_code, 404)
+            path.unlink()
+            self.assertEqual(client.get(url, headers=headers).status_code, 404)
+
     def test_other_filed_album_can_be_reviewed_through_import_and_archive(self):
         # Two already filed albums. Appending to the second must also lock its old photos.
         def filed(name, color):
@@ -343,6 +367,8 @@ class ImportTests(unittest.TestCase):
                         self.assertTrue(started.wait(10))
                         self.assertEqual(response.json()['review_locked_album_ids'], [target])
                         path = f'/api/reviews/{free}'
+                        self.assertEqual(client.get(f'/api/captures/{free}/original.jpg',
+                                                    headers=headers).status_code, 200)
                         self.assertEqual(client.put(path, json={'user_rating': 1}).status_code, 403)
                         ok = client.put(path, json={'user_rating': stars}, headers=headers)
                         self.assertEqual(ok.status_code, 200, ok.text)
