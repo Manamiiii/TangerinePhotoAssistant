@@ -32,11 +32,13 @@ it("selects across pages without stealing other collections and retains the draf
   });
   try {
     await act(() => root.render(<AlbumCollections filters={{ albums, collections: [{ id: 8, name: "trip", revision: 5 }],
-      album_types: [], tags: [], model_problems: [], cameras: [], lenses: [] }} refresh={refresh} openCollection={open} openAlbum={child} />));
+      album_types: [], tags: [], model_problems: [], cameras: [], lenses: [] }} refresh={refresh} openCollection={open} selected={8} select={child} />));
     await click("查看整组照片");
     expect(open).toHaveBeenCalledWith(8);
-    await click("Album 1");
-    expect(child).toHaveBeenCalledWith(1);
+    await click("全部相册");
+    expect(child).toHaveBeenCalledWith(null);
+    await click("trip");
+    expect(child).toHaveBeenCalledWith(8);
     await click("管理相册集");
     const boxes = host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect(boxes.length).toBe(44);

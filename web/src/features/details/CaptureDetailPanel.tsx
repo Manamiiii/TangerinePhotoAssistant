@@ -198,7 +198,8 @@ function formatMetadataText(value: unknown): string {
   return translated ?? value;
 }
 
-export function CaptureDetailPanel({ detail, mode, initialImmersive = false, close, saveAiReview, saveReview, saveTags, saveEditRecipe, restoreEditRecipe, navigate, navigating = false, hasPrev, hasNext }: {
+export function CaptureDetailPanel({ detail, mode, initialImmersive = false, openWorkbench, close, saveAiReview, saveReview, saveTags, saveEditRecipe, restoreEditRecipe, navigate, navigating = false, hasPrev, hasNext }: {
+  openWorkbench?: () => void;
   detail: CaptureDetail;
   mode: DetailMode;
   initialImmersive?: boolean;
@@ -220,7 +221,37 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
   const [aiNoteEditing, setAiNoteEditing] = useState(false);
   const [immersive, setImmersive] = useState(initialImmersive);
   const [rawView, setRawView] = useState<RawView | null>(null);
-  const rendered = rawView?.id === detail.id ? rawView : null;
+  const [tool, setTool] = useState<"jpg" | "raw" | null>(null);
+  const [previewHost, setPreviewHost] = useState<HTMLDivElement | null>(null);
+  const rendered = tool === "raw" && rawView?.id === detail.id ? rawView : null;
+  const hasJpeg = detail.files.some(file => file.role === "jpeg");
+  const [fileMessage, setFileMessage] = useState("");
+  const fileRequest = useRef(0);
+  useEffect(() => {
+    setTool(null);
+    setFileMessage("");
+    setFullscreenError(null);
+    return () => { fileRequest.current++; };
+  }, [detail.id]);
+  useEffect(() => {
+    if (!fileMessage) return;
+    const timer = window.setTimeout(() => setFileMessage(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [fileMessage]);
+  async function openFile(action: "open" | "reveal") {
+    const request = ++fileRequest.current;
+    setFileMessage("正在请求系统打开…");
+    try {
+      await getJson(`/api/captures/${detail.id}/${action}`, { method: "POST" });
+      if (request === fileRequest.current) setFileMessage(action === "open" ? "已请求系统看图程序打开" : "已请求在文件夹中显示");
+    } catch (error) {
+      if (request === fileRequest.current) setFileMessage(error instanceof Error ? error.message : "打开失败，请检查文件位置");
+    }
+  }
+  const fileButtons = <>
+    <button onClick={() => void openFile("open")}>用系统程序打开</button>
+    <button onClick={() => void openFile("reveal")}>定位文件</button>
+  </>;
   const rawCount = detail.files.filter(file => file.role === "raw").length;
   const [computerFullscreen, setComputerFullscreen] = useState(false);
   const [fullscreenError, setFullscreenError] = useState<string | null>(null);
@@ -302,7 +333,7 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
         ...changes,
       });
       if (event.key === "Escape") {
-        if (document.fullscreenElement === backdropRef.current) return;
+        if (document.fullscreenElement === backdropRef.current) { event.preventDefault(); void changeFullscreen(); return; }
         if (immersive) setImmersive(false); else close();
         return;
       }
@@ -325,13 +356,14 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
       <section className={`detail-panel ${showImmersiveInfo ? "show-immersive-info" : ""}`} onClick={(event) => event.stopPropagation()}>
         <button className="detail-close" onClick={close} aria-label="关闭详情">×</button>
         <CaptureImageViewer key={rendered?.url ?? detail.id} url={rendered?.url ?? detail.thumbnail_url} name={detail.stem} immersive={immersive}
-          originalId={!rendered && detail.files.some(file => file.role === "jpeg") ? detail.id : undefined}
+          originalId={!rendered && hasJpeg ? detail.id : undefined}
+          previewRef={setPreviewHost} rating={detail.user_rating} rate={user_rating => review({ user_rating })} editing={tool === "jpg"}
           paired={rawCount > 0 && detail.files.some(file => file.role === "jpeg")} rawLabel={rendered?.label} controls={<>
             <button onClick={changeImmersive}>{immersive ? "退出沉浸" : "沉浸查看"}</button>
-            {!immersive && <><button onClick={() => void getJson(`/api/captures/${detail.id}/open`, { method: "POST" }).catch(reason => setFullscreenError(reason.message))}>外部打开</button><button onClick={() => void getJson(`/api/captures/${detail.id}/reveal`, { method: "POST" }).catch(reason => setFullscreenError(reason.message))}>文件位置</button></>}
+            {!immersive && fileButtons}
             {immersive && <><button onClick={() => setShowImmersiveInfo((current) => !current)}>{showImmersiveInfo ? "隐藏信息" : "显示信息"}</button><button onClick={() => void changeFullscreen()}>{computerFullscreen ? "退出电脑全屏" : "电脑全屏"}</button></>}
-            {fullscreenError && <span className="detail-fullscreen-error" role="alert">{fullscreenError}</span>}
           </>} />
+        {(fullscreenError || fileMessage) && <div className="detail-feedback" role="alert">{fullscreenError || fileMessage}</div>}
         <div className="detail-copy">
           <span className="section-kicker">{detail.category ?? "未分类"}</span>
           <h2>{detail.stem}</h2>
@@ -358,7 +390,18 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
             <div><span>{modeLabel}</span><small>{mode === "select" ? "优先判断组内保留、排除与保留依据" : mode === "analyze" ? "优先复核技术检测、模型分析与后期建议" : "优先浏览归档信息与核心拍摄参数"}</small></div>
             <button onClick={() => setShowAll((current) => !current)}>{showAll ? `返回${modeLabel}` : "完整详情与后期建议"}</button>
           </div>
-          {rawCount > 0 && <RawDevelopmentPanel key={detail.id} id={detail.id} stem={detail.stem} count={rawCount} show={setRawView} />}
+          <section className="detail-tools" aria-label="照片后期">
+            <div className="detail-tool-switch">
+              {hasJpeg && <button aria-pressed={tool === "jpg"} onClick={() => setTool(tool === "jpg" ? null : "jpg")}>JPG 试调</button>}
+              {rawCount > 0 && <button aria-pressed={tool === "raw"} onClick={() => setTool(tool === "raw" ? null : "raw")}>RAW 显影</button>}
+              {hasJpeg && openWorkbench && <button onClick={openWorkbench}>进入后期工作台 →</button>}
+            </div>
+            {hasJpeg && <div hidden={tool !== "jpg"}>
+              <EditRecipePanel key={detail.id} detail={detail} saveRecipe={saveEditRecipe} restoreRecipe={restoreEditRecipe}
+                previewHost={tool === "jpg" ? previewHost : null} />
+            </div>}
+            {rawCount > 0 && <RawDevelopmentPanel key={detail.id} id={detail.id} stem={detail.stem} count={rawCount} show={setRawView} active={tool === "raw"} />}
+          </section>
           <div className={sectionClass(["browse"])}><TagEditor key={detail.id} detail={detail} saveTags={saveTags} /></div>
           {mode !== "analyze" && <div className="detail-glance-summary"><span>{detail.has_quality_error ? "技术检测读取失败" : detail.technical_score == null ? "尚未检测技术健康度" : `技术健康度 ${Math.round(detail.technical_score)}`}{shootingReview.editing.length ? ` · 后期建议 ${shootingReview.editing.length} 项` : ""}</span><p>{detail.has_quality_error ? "请确认来源文件仍存在且可读取，再重新运行技术检测。" : shootingReview.summary ?? (shootingReview.technical_evidence.length ? "已有基础技术检测，可展开完整详情查看证据。" : "暂无需要优先处理的分析结论。")}</p></div>}
           <div className={`detail-section detail-exif-section ${sectionClass(["browse"])}`}>
@@ -368,7 +411,7 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
               <div><dt>镜头</dt><dd>{exif?.lens_model ?? "—"}</dd></div>
               <div><dt>拍摄时间</dt><dd>{detail.captured_at ? detail.captured_at.replace("T", " ") : "—"}</dd></div>
               <div><dt>尺寸</dt><dd>{exif?.width && exif?.height ? `${exif.width} × ${exif.height}` : "—"}</dd></div>
-              <div><dt>曝光补偿 <ParameterHelp kind="compensation" /></dt><dd>{exif?.exposure_compensation == null ? "—" : `${exif.exposure_compensation > 0 ? "+" : ""}${exif.exposure_compensation} EV`}</dd></div>
+              <div><dt>曝光补偿 <ParameterHelp kind="compensation" /></dt><dd>{exif?.exposure_compensation == null ? "—" : `${exif.exposure_compensation > 0 ? "+" : ""}${Number(exif.exposure_compensation.toFixed(2))} EV`}</dd></div>
               <div><dt>胶片模拟 <ParameterHelp kind="film" /></dt><dd>{metadataText(exif?.film_simulation)}</dd></div>
               <div><dt>GPS</dt><dd>{exif?.gps_latitude != null && exif?.gps_longitude != null ? `${exif.gps_latitude.toFixed(5)}, ${exif.gps_longitude.toFixed(5)}` : "—"}</dd></div>
             </dl>
@@ -427,9 +470,8 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, clo
             {shootingReview.editing.length ? <div className="editing-suggestion-list">{shootingReview.editing.map((advice, index) => <article key={`${advice.adjustment}-${index}`}><span>{advice.tool}</span><strong>{advice.adjustment}{advice.direction ? ` · ${advice.direction}` : ""}</strong>{advice.reason && <p>{advice.reason}</p>}</article>)}</div> : <p>{shootingReview.has_model_result ? "当前结果没有建议基础调整。" : "运行本地模型分析后才会生成后期建议。"}</p>}
             {shootingReview.photoshop && <div className="photoshop-decision"><span>Photoshop</span><strong>{shootingReview.photoshop.needed ? "建议列入精修待办" : "当前不需要"}</strong><p>{shootingReview.photoshop.reason ?? "模型未说明原因"}</p></div>}
             <small className="advice-safety-note">建议仅供预览和人工判断，不会自动写入 XMP 或修改照片。</small>
-            <details className="edit-recipe-details"><summary>参数预览与方案记录</summary><EditRecipePanel key={detail.id} detail={detail} saveRecipe={saveEditRecipe} restoreRecipe={restoreEditRecipe} /></details>
           </div>
-          <div className={`detail-section detail-file-section ${sectionClass([])}`}><h3>文件</h3><p>{detail.files.map((file) => `${file.file_name} · ${formatFileSize(file.size_bytes)}`).join(" / ")}</p><div><button onClick={() => void getJson(`/api/captures/${detail.id}/open`, { method: "POST" })}>打开原图</button><button onClick={() => void getJson(`/api/captures/${detail.id}/reveal`, { method: "POST" })}>在资源管理器中显示</button></div></div>
+          <div className={`detail-section detail-file-section ${sectionClass([])}`}><h3>文件</h3><p>{detail.files.map((file) => `${file.file_name} · ${formatFileSize(file.size_bytes)}`).join(" / ")}</p><div>{fileButtons}</div></div>
         </div>
       </section>
     </div>

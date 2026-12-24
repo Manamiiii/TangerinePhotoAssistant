@@ -40,6 +40,8 @@ export function Stage({ image, view, paired = false, pairLabel = "双引擎对�
           {failed.includes(url) ? <span role="alert">图像不可用，请刷新后重试</span> :
             <img draggable={false} onLoad={event => { if (url === main.url) setLoaded(event.currentTarget); }} alt={label} src={url} onError={() => setFailed(old => [...old, url])}
               style={{ transform: "scale(" + zoom + ")", transformOrigin: position.join("% ") + "%" }} />}
+          {url === main.url && !failed.includes(url) && loaded?.getAttribute("src") !== url &&
+            <span role="status">正在读取照片…</span>}
           <figcaption>{label}</figcaption>
         </figure>)}
     </div>

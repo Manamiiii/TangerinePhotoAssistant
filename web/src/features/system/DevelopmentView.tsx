@@ -18,10 +18,11 @@ const firstFilters = { albumId: "", selection: "", rating: "", paired: false };
 type Summary = { counts: Record<string, number>; total: number; damaged: number };
 type Focus = { photo: Pick<LibraryCapture, "id" | "raw_key" | "stem" | "pairing_status">; draft?: Entry["draft"] };
 
-export function DevelopmentView({ filters, revision, openCapture, children }: {
+export function DevelopmentView({ filters, revision, openCapture, children, initialPhoto }: {
+  initialPhoto?: number | null;
   filters: LibraryFilters | null; revision: string; openCapture: OpenCapture; children: ReactNode;
 }) {
-  const [query, setQuery] = useState(firstFilters);
+  const [query, setQuery] = useState({ ...firstFilters, captureId: initialPhoto ?? null });
   const [offset, setOffset] = useState(0);
   const [chosen, setChosen] = useState<number | null>(null);
   const [preferred, setPreferred] = useState(() => window.localStorage.getItem(preferenceKey));
@@ -60,7 +61,7 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
     : preferredEngine ?? (preferred ? "jpg" : available[0] ?? "jpg");
   const pageSize = 12;
   const url = libraryCapturesUrl({ ...defaultLibraryQuery, ...query, pageSize, sort: "rating" }, offset)
-    + "&development=true" + (query.paired ? "&paired_only=true" : "");
+    + "&development=true" + (query.captureId ? "&capture_id=" + query.captureId : "") + (query.paired ? "&paired_only=true" : "");
   // A rating change in the detail panel can reorder the strip while a draft is open.
   const page = useRead<LibraryCapturesResponse>(url, revision + ":" + retry, editing || busy);
   const items = page.data?.items ?? [];
@@ -88,10 +89,11 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
     setChoice(item.recipe.engine); setRestore({ ...item });
     editor.current?.scrollIntoView?.({ block: "start" });
   }
-  const filter = (value: Partial<typeof query>) => select(null, 0, { ...query, ...value });
+  const filter = (value: Partial<typeof query>) => select(null, 0, { ...query, ...value, captureId: null });
   return <div className="development">
     <section ref={editor} className="panel dev-editor">
       <fieldset className="dev-toolbar dev-filters" disabled={busy}>
+        {query.captureId && <button onClick={() => filter({})}>仅当前照片 ×</button>}
         <select aria-label="工作台相册" value={query.albumId} onChange={e => filter({ albumId: e.target.value })}>
           <option value="">全部相册</option><option value="__unassigned__">未归入相册</option>
           {filters?.collections?.map(c => <option value={"set:" + c.id} key={"set:" + c.id}>相册集 · {c.name}</option>)}
@@ -105,7 +107,7 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
         </select>
         <label><input type="checkbox" checked={query.paired} onChange={e => filter({ paired: e.target.checked })} /> 仅 JPG + RAW</label>
         <button onClick={() => showWorks(true)}>作品库{summary.data?.total != null ? " · " + summary.data.total : ""}</button>
-        <span className="dev-count">{page.data ? page.data.count + " 张 · 高星优先" : ""}</span>
+        <span className="dev-count">{page.data ? page.data.count + (query.captureId ? " 张" : " 张 · 高星优先") : ""}</span>
         <button disabled={!offset} onClick={() => select(null, offset - pageSize)}>上一页</button>
         <button disabled={offset + pageSize >= (page.data?.count ?? 0)} onClick={() => select(null, offset + pageSize)}>下一页</button>
       </fieldset>
@@ -120,7 +122,7 @@ export function DevelopmentView({ filters, revision, openCapture, children }: {
         {photo ? <Stage key={photo.id} image={"/api/thumbnails/" + photo.id + "?size=1280"}
           view={preview?.id === photo.id && tool !== "jpg" && paired ? preview : null} /> :
           <div className="dev-empty">{page.error ? <p role="alert">{page.error}</p> : page.data ?
-            <><p>当前范围没有照片</p><button onClick={() => select(null, 0, firstFilters)}>清除筛选</button></> :
+            <><p>当前范围没有照片</p><button onClick={() => filter(firstFilters)}>清除筛选</button></> :
             <p role="status">正在读取照片…</p>}</div>}
         <aside className="dev-controls">
           <div className="dev-toolbar"><strong>{photo?.stem ?? "后期工具"}</strong>

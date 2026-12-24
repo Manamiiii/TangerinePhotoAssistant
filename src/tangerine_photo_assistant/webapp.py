@@ -1433,6 +1433,7 @@ def _query_library_captures(
     offset: int,
     *,
     album_id: int | None = None,
+    capture_id: int | None = None,
     collection_id: int | None = None,
     unassigned_only: bool = False,
     paired_only: bool = False,
@@ -1460,6 +1461,7 @@ def _query_library_captures(
         limit,
         offset,
         album_id=album_id,
+        capture_id=capture_id,
         collection_id=collection_id,
         unassigned_only=unassigned_only,
         paired_only=paired_only,
@@ -2098,6 +2100,7 @@ def create_app(
         unassigned: bool = False,
         paired_only: bool = False,
         development: bool = False,
+        capture_id: int | None = Query(default=None, ge=1),
         category: str | None = Query(default=None, max_length=40),
         camera_model: str | None = Query(default=None, max_length=200),
         lens_model: str | None = Query(default=None, max_length=240),
@@ -2119,7 +2122,7 @@ def create_app(
     ) -> dict[str, Any]:
         try:
             page = _query_library_captures(
-                settings, limit, offset, album_id=album_id, category=category,
+                settings, limit, offset, capture_id=capture_id, album_id=album_id, category=category,
                 collection_id=collection_id,
                 camera_model=camera_model, lens_model=lens_model, rating=rating,
                 selection=selection, quality=quality, date_from=date_from, date_to=date_to,

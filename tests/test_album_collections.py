@@ -48,6 +48,12 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(result.status_code, 201, result.text)
                 group = result.json()["id"]
                 item = f"{url}/{group}"
+                listing = [client.get(f"/api/albums?limit=1&offset={offset}&collection_id={group}").json()
+                           for offset in (0, 1)]
+                self.assertEqual(listing[0]["count"], 2)
+                self.assertEqual({p["items"][0]["id"] for p in listing}, set(ids[:2]))
+                single = query_library_captures(path, 12, 0, capture_id=2)
+                self.assertEqual([photo["id"] for photo in single["items"]], [2])
                 self.assertEqual(client.post(url, json={**body, "name": "other"}).status_code, 409)
                 self.assertEqual(len(query_library_filters(path)["collections"]), 1)
                 for folded in (False, True):

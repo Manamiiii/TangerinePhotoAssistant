@@ -87,7 +87,7 @@ export function ImportView({ filters, task, acceptTask, openAlbum }: {
     if (!result.cancelled && result.path) (raw ? setPool : setSource)(result.path);
   });
   return <div className="import-workspace">
-    <section className="panel import-intro"><div><span className="section-kicker">从存储卡到正式相册</span><h2>导入新照片</h2><p>照片、RAW、视频和附属文件一起整理。存储卡原片保留，分析与选片由你另行启动。</p></div>
+    <section className="panel import-intro"><div><h2>从存储卡到正式相册</h2><p>照片、RAW、视频和附属文件一起整理。存储卡原片保留，分析与选片由你另行启动。</p></div>
       <ol className="import-steps" aria-label="导入流程">{["选择来源", "核对与选相册", "复制校验并入库", "完成归档"].map((label, index) => <li key={label} aria-current={step === index + 1 ? "step" : undefined}>{index + 1} {label}</li>)}</ol>
     </section>
     {error && <div className="error-banner" role="alert">{error}<button onClick={() => {setError(null); setRevision((n) => n + 1);}}>重新读取</button></div>}

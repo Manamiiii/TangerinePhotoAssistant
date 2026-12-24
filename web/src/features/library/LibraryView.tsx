@@ -29,13 +29,15 @@ function isLibraryTask(task: Task | null) {
   return isFilingTask(task) || ["indexing", "metadata", "pairing", "structure"].includes(stage) || /图库更新|核对文件|扫描|相册/.test(task.message);
 }
 
-const archiveLabels = { unknown: "归档状态待核对", pending: "归档未完成", inbox: "待归档", mixed: "部分待归档", filed: "待整理目录外", empty: "暂无照片" };
+const archiveLabels = { unknown: "归档状态待核对", pending: "归档未完成", inbox: "待归档", mixed: "部分待归档", filed: "无需归档", empty: "暂无照片" };
 
 function ratingStars(rating: number | null) {
   return rating ? "★".repeat(rating) : "—";
 }
 
-export function AlbumsView({ albums, filters, equipment, updateAlbum, createAlbum, createAlbumType, renameAlbumType, deleteAlbumType, openAlbum, changePage, changePageSize, openCollection, refresh }: {
+export function AlbumsView({ collectionFilter, selectCollection, albums, filters, equipment, updateAlbum, createAlbum, createAlbumType, renameAlbumType, deleteAlbumType, openAlbum, changePage, changePageSize, openCollection, refresh }: {
+  collectionFilter: number | null;
+  selectCollection: (id: number | null) => void;
   openCollection: (id: number) => void;
   refresh: () => void;
   albums: EventsResponse | null;
@@ -50,6 +52,15 @@ export function AlbumsView({ albums, filters, equipment, updateAlbum, createAlbu
   changePage: (offset: number) => void;
   changePageSize: (limit: number) => void;
 }) {
+  const [folderError, setFolderError] = useState("");
+  const openFolder = async (album: EventItem) => {
+    setFolderError("");
+    try {
+      await getJson(`/api/albums/${album.id}/open-folder`, { method: "POST" });
+    } catch (error) {
+      setFolderError(album.proposed_name + " · " + (error instanceof Error ? error.message : "无法打开目录"));
+    }
+  };
   const [albumEditor, setAlbumEditor] = useState<EventItem | "new" | null>(null);
   const [albumName, setAlbumName] = useState("");
   const [albumCategory, setAlbumCategory] = useState("");
@@ -88,16 +99,20 @@ export function AlbumsView({ albums, filters, equipment, updateAlbum, createAlbu
       const saved = albumEditor === "new"
         ? await createAlbum(albumName.trim(), albumCategory)
         : albumEditor && await updateAlbum(albumEditor, { proposed_name: albumName.trim(), category: albumCategory, equipment_keys: albumEquipmentKeys, equipment_count: albumEquipmentKeys.length });
-      if (saved) setAlbumEditor(null);
+      if (saved) {
+        if (albumEditor === "new" && collectionFilter) selectCollection(null);
+        setAlbumEditor(null);
+      }
       else setAlbumSaveError("保存失败，输入已保留，请重试。");
     } catch (reason) { setAlbumSaveError(reason instanceof Error ? reason.message : "保存失败，输入已保留。"); }
     finally { albumSaveLock.current = false; setAlbumSaving(false); }
   };
   return (
     <>
-      <AlbumCollections filters={filters} openAlbum={openAlbum} openCollection={openCollection} refresh={refresh} />
+      <AlbumCollections filters={filters} selected={collectionFilter} select={id => { if (id !== collectionFilter) selectCollection(id); }} openCollection={openCollection} refresh={refresh} />
+      {folderError && <div className="detail-feedback" role="alert">{folderError} <button onClick={() => setFolderError("")}>关闭</button></div>}
       <section className="panel event-panel album-panel">
-        <div className="panel-heading"><div><h3>全部相册</h3><span className="batch-count">{numberFormat.format(albums?.count ?? 0)} 个 · 按最近拍摄时间排列</span></div><button className="toolbar-button primary" onClick={() => openAlbumEditor("new")}>新建相册</button></div>
+        <div className="panel-heading"><div><h3>{filters?.collections?.find(c => c.id === collectionFilter)?.name ?? "全部相册"}</h3><span className="batch-count">{albums ? numberFormat.format(albums.count) + " 个 · 按最近拍摄时间排列" : "读取中…" }</span></div><button className="toolbar-button primary" onClick={() => openAlbumEditor("new")}>新建相册</button></div>
         {albums && <Pagination count={albums.count} limit={albums.limit} offset={albums.offset} onChange={changePage} onLimitChange={changePageSize} />}
         <div className="event-list">
           {(albums?.items ?? []).map((album) => (
@@ -106,10 +121,10 @@ export function AlbumsView({ albums, filters, equipment, updateAlbum, createAlbu
               <div className="event-main"><strong>{album.proposed_name}</strong><span className={`album-filing-state state-${album.archive_state}`}>{archiveLabels[album.archive_state]}{album.inbox_capture_count > 0 ? ` · ${album.inbox_capture_count} 张待整理` : ""}</span><span>{album.source_count ? `${album.source_count} 个拍摄来源` : "手动创建"}{album.equipment_count ? ` · ${album.equipment_count} 件本次使用附件` : ""}</span></div>
               <div className="event-measure"><strong>{numberFormat.format(album.capture_count)}</strong><span>照片{album.attachment_count ? ` · ${album.attachment_count} 个视频/附属文件` : ""}</span></div>
               <div className="album-date"><strong>{album.start_at?.slice(0, 10) ?? "—"}</strong><span>拍摄日期</span></div>
-              <div className="album-row-actions"><button onClick={() => openAlbumEditor(album)}>编辑</button>{album.source_count > 0 ? <button title="打开该相册的第一个现存来源目录" onClick={() => void getJson(`/api/albums/${album.id}/open-folder`, { method: "POST" })}>打开目录</button> : <span aria-hidden="true" />}{album.status !== "confirmed" ? <button onClick={() => updateAlbum(album, { status: "confirmed" })}>确认</button> : <span aria-hidden="true" />}<button className="album-open-action" onClick={() => openAlbum(album.id)}>{album.archive_state === "inbox" ? "去归档" : album.archive_state === "pending" ? "查看归档" : "打开照片"}</button></div>
+              <div className="album-row-actions"><button onClick={() => openAlbumEditor(album)}>编辑</button>{album.source_count > 0 ? <button title="打开该相册的第一个现存来源目录" onClick={() => void openFolder(album)}>打开目录</button> : <span aria-hidden="true" />}{album.status !== "confirmed" ? <button onClick={() => updateAlbum(album, { status: "confirmed" })}>确认</button> : <span aria-hidden="true" />}<button className="album-open-action" onClick={() => openAlbum(album.id)}>{album.archive_state === "inbox" ? "去归档" : album.archive_state === "pending" ? "查看归档" : "打开照片"}</button></div>
             </article>
           ))}
-          {!albums?.items.length && <div className="empty-state">{albums ? "还没有相册，可以新建一个空相册。" : "正在读取相册…"}</div>}
+          {!albums?.items.length && <div className="empty-state">{albums ? (collectionFilter ? "本组暂无相册，可在管理相册集中添加。" : "还没有相册，可以新建一个空相册。") : "正在读取相册…"}</div>}
         </div>
       </section>
       {albums && <Pagination compact count={albums.count} limit={albums.limit} offset={albums.offset} onChange={changePage} onLimitChange={changePageSize} />}
@@ -466,7 +481,7 @@ function PhotoLibraryView({ library, pageState, filters, query, updateQuery, ope
   </>;
 }
 
-export function LibraryView({ openImport, overview, library, pageState, albums, filters, equipment, query, updateQuery, requestedSection, changeSection, task, acceptTask, startScan, cancelTask, updateAlbum, createAlbum, createAlbumType, renameAlbumType, deleteAlbumType, assignToAlbum, batchTag, batchReview, openCapture, selectedGroup, openGroup, closeGroup, saveReview, editGrouping, saveGrouping, restoreGroupingRevision, exportPhotos, changePage, changePageSize, changeAlbumPage, changeAlbumPageSize, albumWorkspaceCounts, openAlbumBursts, openAlbumQuality, refreshLibrary }: {
+export function LibraryView({ collectionFilter = null, selectCollection, openImport, overview, library, pageState, albums, filters, equipment, query, updateQuery, requestedSection, changeSection, task, acceptTask, startScan, cancelTask, updateAlbum, createAlbum, createAlbumType, renameAlbumType, deleteAlbumType, assignToAlbum, batchTag, batchReview, openCapture, selectedGroup, openGroup, closeGroup, saveReview, editGrouping, saveGrouping, restoreGroupingRevision, exportPhotos, changePage, changePageSize, changeAlbumPage, changeAlbumPageSize, albumWorkspaceCounts, openAlbumBursts, openAlbumQuality, refreshLibrary }: {
   overview: Overview | null;
   pageState: LibraryPageState;
   library: LibraryCapturesResponse | null;
@@ -501,6 +516,8 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
   exportPhotos: (captureIds: number[], options: PhotoExportOptions) => Promise<PhotoExportResult>;
   changePage: (offset: number) => void;
   changePageSize: (limit: number) => void;
+  collectionFilter?: number | null;
+  selectCollection?: (id: number | null) => void;
   changeAlbumPage: (offset: number) => void;
   changeAlbumPageSize: (limit: number) => void;
   albumWorkspaceCounts: AlbumWorkspaceCounts;
@@ -519,7 +536,20 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
   const [newAlbumCategory, setNewAlbumCategory] = useState("");
   const [photoInbox, setPhotoInbox] = useState<PhotoInboxStatus | null>(null);
   const activeAlbum = filters?.albums.find((album) => album.id === activeAlbumId) ?? null;
+  const listPosition = useRef<number | null>(null);
+  useEffect(() => {
+    if (collectionFilter !== null && filters?.collections && !filters.collections.some(c => c.id === collectionFilter)) {
+      selectCollection?.(null);
+    }
+  }, [filters, collectionFilter, selectCollection]);
+  useEffect(() => {
+    if (activeAlbumId || collectionId || section !== "albums" || !albums || listPosition.current == null) return;
+    window.scrollTo(0, listPosition.current);
+    listPosition.current = null;
+  }, [activeAlbumId, collectionId, section, albums]);
   const showAlbum = (albumId: number) => {
+    if (!collectionId) listPosition.current = window.scrollY;
+    window.scrollTo(0, 0);
     updateQuery({ albumId: String(albumId), category: "", collapseGroups: true });
   };
   const leaveAlbum = () => {
@@ -549,7 +579,7 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
   }, [task?.stage, task?.status, task?.result?.album_id]);
   return (
     <>
-      {!activeAlbumId && !collectionId && <div className="library-navigation workspace-view-nav"><CollectionScopeTabs scope={section === "photos" ? "all" : "albums"} setScope={(scope) => setSection(scope === "all" ? "photos" : "albums")} /><div className="library-maintenance"><button className="toolbar-button primary" onClick={openImport}>导入新照片</button><span>上次更新 {formatDate(overview?.latest_scan?.finished_at)}</span><button className="toolbar-button" onClick={openUpdate} disabled={task?.status === "running"}>{task?.status === "running" ? "正在更新" : "更新已有文件索引"}</button></div></div>}
+      {!activeAlbumId && !collectionId && <div className="library-navigation workspace-view-nav"><CollectionScopeTabs scope={section === "photos" ? "all" : "albums"} setScope={(scope) => setSection(scope === "all" ? "photos" : "albums")} /><div className="library-maintenance">{section === "photos" && <span>仅显示可用的 JPG</span>}<button className="toolbar-button primary" onClick={openImport}>导入新照片</button><span>上次更新 {formatDate(overview?.latest_scan?.finished_at)}</span><button className="toolbar-button" onClick={openUpdate} disabled={task?.status === "running"}>{task?.status === "running" ? "正在更新" : "更新已有文件索引"}</button></div></div>}
       <TaskCard task={isLibraryTask(task) ? task : null} cancel={isFilingTask(task) ? undefined : cancelTask} />
       {isFilingTask(task) && task?.status === "running" && task.review_locked_album_ids && (
         <p className="muted">{activeAlbumId && task.review_locked_album_ids.includes(activeAlbumId)
@@ -559,8 +589,11 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
       {collectionId && <section className="panel collection-heading">
         <button className="toolbar-button" onClick={leaveAlbum}>返回相册</button>
         <h3>{collection?.name ?? (filters ? "相册集已不存在" : "正在读取相册集…")}</h3>
-        {filters?.albums.filter((album) => album.collection_id === collectionId).map((album) =>
-          <button key={album.id} className="toolbar-button" onClick={() => showAlbum(album.id)}>{album.name}</button>)}
+        <select className="toolbar-button" aria-label="切换到组内相册" value="" onChange={e => { if (e.target.value) showAlbum(Number(e.target.value)); }}>
+          <option value="">查看组内相册</option>
+          {filters?.albums.filter(album => album.collection_id === collectionId).map(album =>
+            <option key={album.id} value={album.id}>{album.name} · {album.capture_count} 张</option>)}
+        </select>
       </section>}
       {activeAlbumId || collectionId ? <>
         {activeAlbumId && <><AlbumWorkspaceHeader name={activeAlbum?.name ?? "相册照片"} category={activeAlbum?.category ?? "相册"} summary={`${numberFormat.format(activeAlbum?.capture_count ?? library?.count ?? 0)} 张照片`} counts={albumWorkspaceCounts} current="library" back={leaveAlbum} openPhotos={() => undefined} openBursts={() => openAlbumBursts(activeAlbumId)} openQuality={() => openAlbumQuality(activeAlbumId)} />
@@ -569,7 +602,11 @@ export function LibraryView({ openImport, overview, library, pageState, albums, 
         <PhotoLibraryView library={library} pageState={pageState} filters={filters} query={query} updateQuery={updateQuery} openCapture={openCapture} openGroup={openGroup} editGrouping={editGrouping} exportPhotos={exportPhotos} assignToAlbum={assignToAlbum} batchTag={batchTag} batchReview={batchReview} changePage={changePage} changePageSize={changePageSize} albumContext refreshLibrary={refreshLibrary} />
       </> : <>
         {section === "photos" && <PhotoLibraryView library={library} pageState={pageState} filters={filters} query={query} updateQuery={updateQuery} openCapture={openCapture} openGroup={openGroup} editGrouping={editGrouping} exportPhotos={exportPhotos} assignToAlbum={assignToAlbum} batchTag={batchTag} batchReview={batchReview} changePage={changePage} changePageSize={changePageSize} refreshLibrary={refreshLibrary} />}
-        {section === "albums" && <AlbumsView refresh={refreshLibrary} openCollection={(id) => updateQuery({ albumId: `set:${id}`, category: "", collapseGroups: true })} albums={albums} filters={filters} equipment={equipment} updateAlbum={updateAlbum} createAlbum={createAlbum} createAlbumType={createAlbumType} renameAlbumType={renameAlbumType} deleteAlbumType={deleteAlbumType} openAlbum={showAlbum} changePage={changeAlbumPage} changePageSize={changeAlbumPageSize} />}
+        {section === "albums" && <AlbumsView collectionFilter={collectionFilter} selectCollection={id => selectCollection?.(id)} refresh={refreshLibrary} openCollection={(id) => {
+          listPosition.current = window.scrollY;
+          window.scrollTo(0, 0);
+          updateQuery({ albumId: `set:${id}`, category: "", collapseGroups: true });
+        }} albums={albums} filters={filters} equipment={equipment} updateAlbum={updateAlbum} createAlbum={createAlbum} createAlbumType={createAlbumType} renameAlbumType={renameAlbumType} deleteAlbumType={deleteAlbumType} openAlbum={showAlbum} changePage={changeAlbumPage} changePageSize={changeAlbumPageSize} />}
       </>}
       {updateOpen && <ModalShell title="更新图库" close={() => setUpdateOpen(false)}><form className="editor-form" onSubmit={(event) => { event.preventDefault(); void runUpdate(); }}>
         <div className="photo-inbox-card"><span>先把相机中的新照片复制到</span><strong>{photoInbox?.path ?? "正在读取目录…"}</strong><div><button type="button" className="toolbar-button" disabled={!photoInbox?.can_open} onClick={() => void getJson("/api/system/photo-inbox/open", { method: "POST" })}>在资源管理器中打开</button><button type="button" className="toolbar-button" disabled={!photoInbox?.path} onClick={() => photoInbox?.path && void navigator.clipboard.writeText(photoInbox.path)}>复制路径</button></div>{photoInbox && !photoInbox.exists && <small>目录尚不存在，请先在活动图库中创建“待整理”文件夹。</small>}</div>

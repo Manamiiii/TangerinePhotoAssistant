@@ -67,7 +67,7 @@ export function SettingsView({ status, task, save, firstRun = false, showDevelop
     return <label className="wide"><span>{label}</span><div className="settings-path-input"><input value={value} onChange={(event) => update(section, key as never, event.target.value as never)} /><button className="toolbar-button" type="button" disabled={!pickerReady || picking !== null} onClick={() => void chooseDirectory(field, `选择${label}`, value)}>{picking === fieldId ? "选择中…" : "选择目录"}</button></div><small>{help}{!pickerReady ? " 当前环境不支持原生选择器，也可以直接填写绝对路径。" : ""}</small></label>;
   };
   const storageFields = <div className="settings-form-grid">
-    {pathInput(["library", "originals"], "照片目录", draft.library.originals, "必须是已存在目录。浏览和分析只读；导入和归档另需明确确认。")}
+    {pathInput(["library", "originals"], "照片目录", draft.library.originals, "初始照片来源。切换过图库后，以系统维护中的活动图库为准。")}
     {pathInput(["library", "workspace"], "工作目录", draft.library.workspace, "数据库、报告和用户选择保存在这里；修改路径不会移动旧数据。")}
     {pathInput(["cache", "root"], "缓存目录", draft.cache.root, "只保存可重建的缩略图和临时数据。")}
     <label><span>缓存上限 GB</span><input type="number" min="1" value={draft.cache.max_size_gb} onChange={(event) => update("cache", "max_size_gb", Number(event.target.value))} /></label><label><span>缩略图上限 GB</span><input type="number" min="1" value={draft.cache.thumbnail_max_size_gb} onChange={(event) => update("cache", "thumbnail_max_size_gb", Number(event.target.value))} /></label>

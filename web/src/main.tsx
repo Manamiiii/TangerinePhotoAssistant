@@ -44,6 +44,8 @@ type Toast = { id: number; kind: "success" | "error"; message: string; actionLab
 
 function App() {
   const [view, setView] = useState<View>(initialNavigation.view);
+  const [workbenchPhoto, setWorkbenchPhoto] = useState<number | null>(null);
+  useEffect(() => { if (view !== "lightroom") setWorkbenchPhoto(null); }, [view]);
   const [showDevelopment, setShowDevelopment] = useState(() => window.localStorage.getItem("tangerine-show-development") !== "off");
   const [lastWorkspaceView, setLastWorkspaceView] = useState<View>(() => {
     const saved = window.localStorage.getItem("tangerine-last-workspace") as View | null;
@@ -59,6 +61,7 @@ function App() {
   const [libraryLandingSection, setLibraryLandingSection] = useState<LibrarySection>(initialNavigation.librarySection);
   const [libraryOffset, setLibraryOffset] = useState(initialNavigation.libraryOffset);
   const [libraryQuery, setLibraryQuery] = useState<LibraryQuery>(initialNavigation.libraryQuery);
+  const [collectionFilter, setCollectionFilter] = useState<number | null>(null);
   const [albumOffset, setAlbumOffset] = useState(0);
   const [albumPageSize, setAlbumPageSize] = useState(40);
   const [events, setEvents] = useState<EventsResponse | null>(null);
@@ -261,11 +264,12 @@ function App() {
     reportReadError("albums", null);
     const controller = new AbortController();
     const requestToken = albumRequestGuard.current.begin();
-    getJson<EventsResponse>(`/api/albums?limit=${albumPageSize}&offset=${albumOffset}`, { signal: controller.signal })
+    const filter = collectionFilter == null ? "" : "&collection_id=" + collectionFilter;
+    getJson<EventsResponse>(`/api/albums?limit=${albumPageSize}&offset=${albumOffset}${filter}`, { signal: controller.signal })
       .then((result) => { if (albumRequestGuard.current.isCurrent(requestToken)) setEvents(result); })
       .catch((reason: Error) => { if (reason.name !== "AbortError" && albumRequestGuard.current.isCurrent(requestToken)) reportReadError("albums", reason.message); });
     return () => { albumRequestGuard.current.invalidate(); controller.abort(); reportReadError("albums", null); };
-  }, [albumOffset, albumPageSize, albumsEnabled, resourceRevisions.albums, readRetry]);
+  }, [albumOffset, albumPageSize, albumsEnabled, collectionFilter, resourceRevisions.albums, readRetry]);
 
   useEffect(() => {
     if (!qualityEnabled) { setQuality(null); return; }
@@ -847,7 +851,7 @@ function App() {
   }, [captureDetail, detailReturnCaptureId, libraryCaptures, view]);
 
   const closeCaptureDetail = () => {
-    if (!confirmLeave()) return;
+    if (!confirmLeave()) return false;
     captureRequestSequence.current += 1;
     detailRequest.current?.abort();
     detailNavigationPending.current = null;
@@ -856,6 +860,7 @@ function App() {
     setCaptureDetail(null);
     setUrlCaptureId(null);
     setDetailContext([]);
+    return true;
   };
 
   const navigateDetail = async (direction: 1 | -1) => {
@@ -1163,6 +1168,9 @@ function App() {
           createAlbum={createAlbum} createAlbumType={createAlbumType} renameAlbumType={renameAlbumType} deleteAlbumType={deleteAlbumType} assignToAlbum={assignToAlbum} batchTag={batchTagCaptures} batchReview={batchReviewCaptures}
           openCapture={openCapture} selectedGroup={selectedGroup} openGroup={openGroup} closeGroup={closeGroup} saveReview={saveReview} editGrouping={editGrouping} saveGrouping={saveGrouping} restoreGroupingRevision={restoreGroupingRevision} exportPhotos={exportPhotos} changePage={setLibraryOffset}
           changePageSize={(limit) => { setLibraryOffset(0); setLibraryQuery((current) => ({ ...current, pageSize: limit })); }}
+          collectionFilter={collectionFilter} selectCollection={id => {
+            setEvents(null); setAlbumOffset(0); setCollectionFilter(id);
+          }}
           changeAlbumPage={setAlbumOffset} changeAlbumPageSize={(limit) => { setAlbumOffset(0); setAlbumPageSize(limit); }}
           albumWorkspaceCounts={albumWorkspaceCounts(libraryQuery.albumId)}
           refreshLibrary={() => void refreshLibrary()}
@@ -1174,7 +1182,7 @@ function App() {
         {view === "statistics" && <StatisticsView loadError={readErrors["/api/statistics"]} statistics={statistics} openLibraryWith={openLibraryWith} />}
         {view === "equipment" && <EquipmentView equipment={equipment} changeOwnership={changeEquipmentOwnership} saveItem={saveEquipmentItem} deleteItem={deleteEquipmentItem} changeVisibility={changeEquipmentVisibility} />}
         {view === "archive" && <ArchiveView archive={archive} activeLibrary={activeLibraryBaseline} createBaseline={createBaseline} createActiveBaseline={createActiveBaseline} checkIntegrity={checkIntegrity} saveInvestigation={saveIntegrityInvestigation} />}
-        {view === "lightroom" && <DevelopmentView filters={libraryFilters} revision={resourceKey("library")} openCapture={openCapture}>
+        {view === "lightroom" && <DevelopmentView initialPhoto={workbenchPhoto} filters={libraryFilters} revision={resourceKey("library")} openCapture={openCapture}>
           <LightroomView revision={resourceKey("lightroom")} manifest={lightroomManifest} capabilities={capabilities}
             albums={libraryFilters?.albums ?? []} generateManifest={generateManifest} />
         </DevelopmentView>}
@@ -1183,7 +1191,13 @@ function App() {
             window.localStorage.setItem("tangerine-show-development", enabled ? "on" : "off");
             setShowDevelopment(enabled);
           }} />}
-        {captureDetail && <CaptureDetailPanel detail={captureDetail} mode={detailMode} initialImmersive={detailInitialImmersive} close={closeCaptureDetail} saveAiReview={saveAiReview} saveReview={saveReview} saveTags={saveCaptureTags} saveEditRecipe={saveEditRecipe} restoreEditRecipe={restoreEditRecipe} navigate={(direction) => void navigateDetail(direction)} navigating={detailNavigating} hasPrev={canNavigateDetail(captureDetail.id, detailContext, detailNavigationScope, libraryCaptures, -1)} hasNext={canNavigateDetail(captureDetail.id, detailContext, detailNavigationScope, libraryCaptures, 1)} />}
+        {captureDetail && <CaptureDetailPanel detail={captureDetail}
+          openWorkbench={showDevelopment && view !== "lightroom" ? () => {
+            if (!closeCaptureDetail()) return;
+            setDetailReturnCaptureId(null);
+            setWorkbenchPhoto(captureDetail.id);
+            setView("lightroom");
+          } : undefined} mode={detailMode} initialImmersive={detailInitialImmersive} close={closeCaptureDetail} saveAiReview={saveAiReview} saveReview={saveReview} saveTags={saveCaptureTags} saveEditRecipe={saveEditRecipe} restoreEditRecipe={restoreEditRecipe} navigate={(direction) => void navigateDetail(direction)} navigating={detailNavigating} hasPrev={canNavigateDetail(captureDetail.id, detailContext, detailNavigationScope, libraryCaptures, -1)} hasNext={canNavigateDetail(captureDetail.id, detailContext, detailNavigationScope, libraryCaptures, 1)} />}
         <div className="toast-stack" aria-live="polite">
           {toasts.map((toast) => <div key={toast.id} role={toast.kind === "error" ? "alert" : "status"} className={`toast ${toast.kind}`}><span>{toast.message}</span>{toast.action && <button onClick={() => { toast.action?.(); setToasts((current) => current.filter((item) => item.id !== toast.id)); }}>{toast.actionLabel}</button>}</div>)}
         </div>

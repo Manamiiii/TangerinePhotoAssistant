@@ -97,16 +97,16 @@ class AlbumArchiveRequest(BaseModel):
     confirmation: str = Field(min_length=1, max_length=200)
 
 
-def query_album_listing(settings: Settings, limit: int, offset: int) -> dict[str, Any]:
+def query_album_listing(settings: Settings, limit: int, offset: int, collection_id: int | None = None) -> dict[str, Any]:
     try:
         unfinished = album_archive.pending(settings)
     except album_archive.ArchiveRecordError:
-        result = query_albums(settings.database_path, limit, offset)
+        result = query_albums(settings.database_path, limit, offset, collection_id=collection_id)
         for item in result["items"]:
             item["archive_state"] = "unknown"
         return result
     return query_albums(
-        settings.database_path, limit, offset, unfinished["album_id"] if unfinished else None
+        settings.database_path, limit, offset, unfinished["album_id"] if unfinished else None, collection_id
     )
 
 
@@ -120,9 +120,10 @@ def create_album_router(
     def albums(
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
+        collection_id: int | None = Query(default=None, ge=1),
     ) -> dict[str, Any]:
         settings = get_settings()
-        return query_album_listing(settings, limit, offset)
+        return query_album_listing(settings, limit, offset, collection_id)
 
     @router.post("/api/album-collections", status_code=201)
     def new_collection(request: CollectionCreateRequest) -> dict[str, int]:

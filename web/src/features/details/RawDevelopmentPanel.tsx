@@ -27,12 +27,13 @@ type Bench = {
   setEditing: (editing: boolean) => void;
 };
 
-export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
+export function RawDevelopmentPanel({ id, stem, count, show, bench, active }: {
+  active?: boolean;
   id: number; stem: string; count: number; show: (view: RawView | null) => void;
   bench?: Bench;
 }) {
   const [expanded, setOpen] = useState(false);
-  const open = bench ? bench.tool !== "jpg" : expanded;
+  const open = bench ? bench.tool !== "jpg" : (active ?? expanded);
   const [detected, setAvailable] = useState<Engine[] | null>(null);
   const available = bench?.available ?? detected;
   const [selected, setEngine] = useState<Engine>("darktable");
@@ -195,7 +196,7 @@ export function RawDevelopmentPanel({ id, stem, count, show, bench }: {
       </>}
       {error && <small role="alert">{error}</small>}
     </div>;
-  if (bench) return <div className="raw-development">{panel}</div>;
+  if (bench || active !== undefined) return <div className="raw-development">{panel}</div>;
   return <details className="edit-recipe-details raw-development" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>RAW 显影 · {busy ? "生成中…" : "可选外部工具"}</summary>
     {panel}

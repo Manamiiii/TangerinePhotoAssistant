@@ -99,7 +99,7 @@
 :root[data-theme="light"] .development :is(.raw-select,.raw-batch) button { color: #514439; }
 .dev-controls { max-height: max(550px, 69vh); overflow: auto; }
 .dev-controls .edit-advanced-controls small { color: var(--muted); }
-@media(max-width: 1120px) {
+@media(max-width: 880px) {
   .dev-layout { grid-template-columns: minmax(0,1fr); }
   .dev-controls { border: 0; }
   .dev-stage { min-height: 40vh; }

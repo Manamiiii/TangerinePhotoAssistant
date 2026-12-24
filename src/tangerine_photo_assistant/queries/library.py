@@ -16,6 +16,7 @@ def query_library_captures(
     offset: int,
     *,
     album_id: int | None = None,
+    capture_id: int | None = None,
     collection_id: int | None = None,
     unassigned_only: bool = False,
     paired_only: bool = False,
@@ -48,6 +49,9 @@ def query_library_captures(
             "cf.file_id = (SELECT MIN(cf2.file_id) FROM capture_files cf2 JOIN files f2 ON f2.id = cf2.file_id WHERE cf2.capture_id = c.id AND cf2.role = 'jpeg' AND f2.present = 1)",
         ]
         parameters: list[Any] = []
+        if capture_id is not None:
+            conditions.append("c.id = ?")
+            parameters.append(capture_id)
         if paired_only:
             conditions.append("""c.pairing_status = 'paired' AND EXISTS (
                 SELECT 1 FROM capture_files raw_cf JOIN files rf ON rf.id=raw_cf.file_id

@@ -55,3 +55,8 @@ export function technicalAdvice(code: string) {
     jpeg_stream_recovered: "检查画面边缘是否完整，并从存储卡重新复制原文件进行比对。",
   } as Record<string, string>)[code] ?? "打开照片查看证据，再结合拍摄意图决定是否调整。";
 }
+
+export function formatReviewTime(minutes: number): string {
+  const rest = minutes % 60;
+  return minutes < 60 ? minutes + " 分钟" : Math.floor(minutes / 60) + " 小时" + (rest ? " " + rest + " 分钟" : "");
+}

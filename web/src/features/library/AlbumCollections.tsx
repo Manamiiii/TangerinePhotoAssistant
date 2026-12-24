@@ -7,34 +7,30 @@ import "./albumCollections.css";
 
 type Props = {
   filters: LibraryFilters | null;
-  openAlbum: (id: number) => void;
+  selected: number | null;
+  select: (id: number | null) => void;
   openCollection: (id: number) => void;
   refresh: () => void;
 };
 
-export function AlbumCollections({ filters, openAlbum, openCollection, refresh }: Props) {
+export function AlbumCollections({ filters, selected, select, openCollection, refresh }: Props) {
   const [editing, setEditing] = useState<AlbumCollection | "new" | null>(null);
   const sets = filters?.collections ?? [];
+  const active = sets.find(group => group.id === selected);
   const albums = filters?.albums ?? [];
-  return <section className="panel album-collections">
-    <div className="panel-heading"><div><h3>相册集</h3>
-      <span className="batch-count">把同一次活动的相册放在一起，保留原有目录</span></div>
-      <button className="toolbar-button" disabled={!filters} onClick={() => setEditing("new")}>新建相册集</button>
+  const members = albums.filter(album => album.collection_id === selected);
+  return <section className="collection-heading" aria-label="相册集">
+    <div className="collection-switch" role="group" aria-label="按相册集筛选">
+      <button aria-pressed={selected === null} onClick={() => select(null)}>全部相册</button>
+      {sets.map(group => <button key={group.id} aria-pressed={selected === group.id}
+        onClick={() => select(group.id)}>{group.name}</button>)}
     </div>
-    {sets.map((group) => {
-      const members = albums.filter((album) => album.collection_id === group.id);
-      const count = members.reduce((total, album) => total + album.capture_count, 0);
-      return <details key={group.id}>
-        <summary>{group.name} <span>{members.length} 个相册 · {count.toLocaleString()} 张照片</span></summary>
-        <div className="collection-actions">
-          <button className="toolbar-button primary" disabled={!members.length} onClick={() => openCollection(group.id)}>查看整组照片</button>
-          <button className="toolbar-button" onClick={() => setEditing(group)}>管理相册集</button>
-        </div>
-        {!members.length && <p>还没有子相册，打开“管理相册集”即可添加。</p>}
-        {members.map((album) => <button className="collection-child" key={album.id} onClick={() => openAlbum(album.id)}>
-          {album.name}<span>{album.capture_count.toLocaleString()} 张 →</span></button>)}
-      </details>;
-    })}
+    {active && <>
+      <span className="batch-count">{members.length} 个相册 · {members.reduce((n, a) => n + a.capture_count, 0).toLocaleString()} 张照片</span>
+      <button className="toolbar-button primary" disabled={!members.length} onClick={() => openCollection(active.id)}>查看整组照片</button>
+      <button className="toolbar-button" onClick={() => setEditing(active)}>管理相册集</button>
+    </>}
+    <button className="toolbar-button" disabled={!filters} onClick={() => setEditing("new")}>新建相册集</button>
     {editing && filters && <CollectionEditor group={editing} albums={albums} close={() => setEditing(null)} refresh={refresh} />}
   </section>;
 }
@@ -86,7 +82,7 @@ function CollectionEditor({ group, albums, close, refresh }: {
         {!visible.length && <p>没有符合条件的相册</p>}
       </div>
       {error && <p role="alert">{error}</p>}
-      <footer>{existing && <button className="danger-text" type="button" disabled={saving} onClick={() => void submit(true)}>解散相册集</button>}
+      <footer>{existing && <button className="toolbar-button collection-remove" type="button" disabled={saving} onClick={() => void submit(true)}>解散相册集</button>}
         <button type="button" className="toolbar-button" disabled={saving} onClick={cancel}>取消</button>
         <button className="toolbar-button primary" disabled={saving || !name.trim()}>{saving ? "保存中…" : "保存"}</button>
       </footer>

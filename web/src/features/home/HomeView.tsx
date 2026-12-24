@@ -1,5 +1,5 @@
 import { TaskCard, type Task } from "../../components/TaskCard";
-import { formatBytes, numberFormat } from "../../formatters";
+import { formatBytes, formatReviewTime, numberFormat } from "../../formatters";
 import type { ArchiveStatus } from "../system/ArchiveView";
 import type { SystemCapabilities } from "../system/types";
 import type { Statistics } from "../statistics/StatisticsView";
@@ -51,10 +51,10 @@ export function HomeView({ openImport, readErrors = {}, overview, statistics, ar
   const topCamera = statistics?.cameras[0];
   const topLens = statistics?.lenses[0];
   return <>
-    <section className="panel import-intro"><div><h2>导入新照片</h2><p>从存储卡复制、校验、建立相册，再完成正式归档。</p></div><button className="toolbar-button primary" onClick={openImport}>开始导入新照片</button></section>
+    <section className="panel home-import"><div><h2>导入新照片</h2><p>从存储卡复制、校验、建立相册，再完成正式归档。</p></div><button className="toolbar-button primary" onClick={openImport}>开始导入新照片</button></section>
     <section className="home-metrics">
-      <article><span>全部照片</span><strong>{overview ? numberFormat.format(overview.capture_total) : "—"}</strong><small>{overview ? formatBytes(overview.files.size_bytes) : ""}</small></article>
-      <article><span>拍摄相册</span><strong>{overview?.structure.event_count ?? "—"}</strong><small>{overview ? `${pendingEvents} 个名称待确认` : waiting("/api/overview")}</small></article>
+      <article><span>全部拍摄记录</span><strong>{overview ? numberFormat.format(overview.capture_total) : "—"}</strong><small>{overview ? formatBytes(overview.files.size_bytes) : ""}</small></article>
+      <article><span>拍摄相册 · 含历史</span><strong>{overview?.structure.event_count ?? "—"}</strong><small>{overview ? `${pendingEvents} 个名称待确认` : waiting("/api/overview")}</small></article>
       <article><span>最近拍摄月</span><strong>{latestMonth ? numberFormat.format(latestMonth.count) : "—"}</strong><small>{statistics ? latestMonth?.month ?? "暂无拍摄日期" : waiting("/api/statistics")}</small></article>
     </section>
     {overview?.capture_total === 0 && <section className="panel welcome-panel">
@@ -76,7 +76,7 @@ export function HomeView({ openImport, readErrors = {}, overview, statistics, ar
           {!!reviewQueue?.analysis_today_count && <button onClick={openAnalysis}><span><strong>{numberFormat.format(reviewQueue.analysis_today_count)}</strong> 项今日建议复核<small>技术 {numberFormat.format(reviewQueue.quality.open_count)}{reviewQueue.quality.error_count ? `（读取失败 ${numberFormat.format(reviewQueue.quality.error_count)}）` : ""} · 模型 {numberFormat.format(reviewQueue.ai.open_count)}{reviewQueue.oldest_age_days ? ` · 最早已积压 ${reviewQueue.oldest_age_days} 天` : ""}</small></span><b>开始复核</b></button>}
           {!!reviewQueue?.integrity_today_count && <button onClick={openMaintenance}><span><strong>{numberFormat.format(reviewQueue.integrity_today_count)}</strong> 项完整性差异待调查<small>全部积压 {numberFormat.format(reviewQueue.integrity.open_count)} 项 · 检查只读，不自动修复照片</small></span><b>调查差异</b></button>}
           {pendingEvents > 0 && <button onClick={openAlbums}><span><strong>{pendingEvents}</strong> 个相册名称待确认</span><b>整理相册</b></button>}
-          {pendingSimilarity > 0 && <button onClick={openBursts}><span><strong>{numberFormat.format(pendingSimilarity)}</strong> 组相似照片待挑选<small>预计约 {similarity?.estimated_review_minutes ?? 0} 分钟</small></span><b>继续选片</b></button>}
+          {pendingSimilarity > 0 && <button onClick={openBursts}><span><strong>{numberFormat.format(pendingSimilarity)}</strong> 组相似照片待挑选<small>预计约 {formatReviewTime(similarity?.estimated_review_minutes ?? 0)}</small></span><b>继续选片</b></button>}
           {unassigned > 0 && <button onClick={openUnassigned}><span><strong>{unassigned}</strong> 张照片尚未归入相册</span><b>查看照片</b></button>}
           {archiveIssue && !reviewQueue?.integrity.open_count && <button onClick={openMaintenance}><span>历史原片完整性检查存在异常</span><b>查看状态</b></button>}
           {activeIssue && !reviewQueue?.integrity.open_count && <button onClick={openMaintenance}><span>活动图库完整性检查存在异常</span><b>查看状态</b></button>}

@@ -26,6 +26,42 @@ def external_url(url: str) -> bool:
         return False
 
 
+class DesktopFullscreen:
+    """Match WebView2's element state without exposing any native API to the page."""
+
+    def __init__(self, form, forms):
+        self.form = form
+        self.forms = forms
+        self.restore = None
+
+    def changed(self, core, _event):
+        form = self.form
+        enabled = bool(core.ContainsFullScreenElement)
+        if form.IsDisposed or enabled == (self.restore is not None):
+            return
+        normal = self.forms.FormWindowState.Normal
+        if enabled:
+            state = form.WindowState
+            bounds = form.Bounds if state == normal else form.RestoreBounds
+            menus = [c for c in form.Controls if isinstance(c, self.forms.MenuStrip) and c.Visible]
+            self.restore = (state, bounds, form.FormBorderStyle, menus)
+            screen = self.forms.Screen.FromControl(form)
+            for menu in menus:
+                menu.Visible = False
+            form.WindowState = normal
+            form.FormBorderStyle = getattr(self.forms.FormBorderStyle, "None")
+            form.Bounds = screen.Bounds
+        else:
+            state, bounds, style, menus = self.restore
+            self.restore = None
+            form.WindowState = normal
+            form.FormBorderStyle = style
+            form.Bounds = bounds
+            for menu in menus:
+                menu.Visible = True
+            form.WindowState = state
+
+
 class NavigationPolicy:
     def __init__(self, origin):
         self.origin = origin
@@ -54,9 +90,12 @@ class NavigationPolicy:
         def ready(sender, args):
             if not args.IsSuccess:
                 return
+            import System.Windows.Forms as forms
             from Microsoft.Web.WebView2.Core import CoreWebView2PermissionState
 
             core = sender.CoreWebView2
+            fullscreen = DesktopFullscreen(window.native, forms)
+            core.ContainsFullScreenElementChanged += fullscreen.changed
             # Replace pywebview's unrestricted shell-browser delegation.
             core.NewWindowRequested -= window.native.browser.on_new_window_request
             core.NewWindowRequested += self.new_window

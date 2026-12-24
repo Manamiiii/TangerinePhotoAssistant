@@ -36,9 +36,11 @@ function initialMode() {
   try { return localStorage.getItem(modeKey) !== "fast"; } catch { return true; }
 }
 
-export function CaptureImageViewer({ url, name, immersive, paired, controls, rawLabel, originalId }: {
+export function CaptureImageViewer({ url, name, immersive, paired, controls, rawLabel, originalId, rating, rate, editing, previewRef }: {
   url: string; name: string; immersive: boolean; paired: boolean;
   originalId?: number;
+  rating?: number | null; rate?: (stars: number | null) => void; editing?: boolean;
+  previewRef?: (node: HTMLDivElement | null) => void;
   rawLabel?: string;
   controls: ReactNode;
 }) {
@@ -52,7 +54,7 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
   const [failed, setFailed] = useState(false);
   const [native, setNative] = useState(false);
   const [pixelZoom, setPixelZoom] = useState(1);
-  const loadFull = originalId != null && (requested || (immersive && high));
+  const loadFull = originalId != null && (requested || (high && (immersive || !!fullUrl)));
   const ready = loadFull && !!nativeSize && !!fullUrl && !failed;
   const atNative = ready && native;
   const displayedZoom = atNative ? pixelZoom : transform.zoom;
@@ -99,7 +101,7 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
     if (pointer != null && container.current?.hasPointerCapture(pointer)) container.current.releasePointerCapture(pointer);
   }, []);
   const fit = useCallback(() => { releaseDrag(); setNative(false); setTransform(fittedTransform); }, [releaseDrag]);
-  useEffect(fit, [immersive, fit]);
+  useEffect(fit, [immersive, editing, fit]);
   const choose = (next: boolean) => {
     try { localStorage.setItem(modeKey, next ? "high" : "fast"); } catch { /* session only */ }
     setHigh(next);
@@ -120,7 +122,7 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
   }, [releaseDrag, atNative, pixelZoom]);
   useEffect(() => {
     const element = container.current;
-    if (!element || !immersive) return;
+    if (!element || !immersive || editing) return;
     // React's delegated wheel listeners may be passive; bind locally so wheel
     // zoom cannot also scroll the page or emit preventDefault warnings.
     const wheel = (event: WheelEvent) => {
@@ -130,11 +132,11 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
-  }, [immersive, zoom]);
+  }, [immersive, zoom, editing]);
   const style = { transform: `translate(${transform.x}px, ${transform.y}px) scale(${displayedZoom})` };
   return <div ref={container} className={`detail-image ${displayedZoom > 1 ? "zoomed" : ""}`}
     onDoubleClick={event => {
-      if (originalId && !(event.target as HTMLElement).closest("button, .detail-view-controls")) toggleNative();
+      if (!editing && originalId && !(event.target as HTMLElement).closest("button, .detail-view-controls")) toggleNative();
     }}
     onPointerDown={(event) => {
       if (displayedZoom <= 1 || event.button !== 0 || (event.target as HTMLElement).closest("button, .detail-view-controls")) return;
@@ -152,9 +154,14 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
       style={{ ...style, visibility: ready ? "visible" : "hidden" }}
       onLoad={e => setNativeSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
       onError={() => setFailed(true)} />}
+    <div ref={previewRef} className="detail-preview-host" />
     {(paired || rawLabel) && <span className="raw-badge">{rawLabel ?? "JPG + RAW"}</span>}
+    {immersive && rate && <div className="viewer-rating" role="group" aria-label="快速打星">
+      {[1,2,3,4,5].map(n => <button key={n} aria-label={n + " 星"} aria-pressed={rating === n}
+        className={(rating ?? 0) >= n ? "filled" : ""} onClick={() => rate(rating === n ? null : n)}>★</button>)}
+    </div>}
     <div className="detail-view-controls">
-      {originalId != null && <>
+      {!editing && originalId != null && <>
         {immersive && <div className="viewer-mode" role="group" aria-label="画质">
           <button aria-pressed={!high} onClick={() => choose(false)}>快速预览</button>
           <button aria-pressed={high} onClick={() => choose(true)}>高清原图</button>
@@ -165,9 +172,9 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
           {failed ? "重试原图" : atNative ? "返回适应" : "原图 1:1"}
         </button>
       </>}
-      {immersive && <><button onClick={fit}>适应</button><button aria-label="缩小" disabled={displayedZoom <= 1} onClick={() => zoom(-.25)}>−</button>
+      {immersive && !editing && <><button onClick={fit}>适应</button><button aria-label="缩小" disabled={displayedZoom <= 1} onClick={() => zoom(-.25)}>−</button>
         <span className="detail-zoom-value" aria-label={ready ? "原图像素比例" : "相对适应窗口的缩放比例"}>
-          {Math.round(displayedZoom * 100 / (ready ? pixelZoom : 1))}%
+          {ready ? Math.round(displayedZoom * 100 / pixelZoom) + "%" : displayedZoom === 1 ? "适应" : displayedZoom.toFixed(2) + "×"}
         </span>
         <button aria-label="放大" disabled={displayedZoom >= Math.max(6, pixelZoom)} onClick={() => zoom(.25)}>＋</button></>}
       {controls}

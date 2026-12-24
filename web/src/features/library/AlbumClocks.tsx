@@ -35,7 +35,7 @@ export function AlbumClocks({ albumId, refresh, disabled }: {
       setNotice((save ? "保存结果未确认，请重新读取后核对。" : "") + String(e));
     } finally { lock.current = false; if (mounted.current) setBusy(false); }
   }
-  return <details className="panel" onToggle={e => {
+  return <details className="panel album-clocks" onToggle={e => {
     if (e.currentTarget.open && !opened.current) {
       opened.current = true;
       void request(false);

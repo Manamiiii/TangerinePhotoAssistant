@@ -55,10 +55,10 @@ export function AlbumArchive({ albumId, task, onStarted }: {
     finally { lock.current = false; setBusy(false); }
   };
   return <div className={`album-archive-entry ${filed ? "is-filed" : "needs-filing"}`}>
-    <div className="album-archive-copy"><strong>{filed ? "照片不在待整理中" : !status ? (statusError ? "归档状态读取失败" : "正在读取归档状态…") : status?.pending ? "归档尚未完成" : "下一步：完成归档"}</strong><span>{filed ? "可继续评分和选片；系统维护中的完整性检查可核对文件是否现存" : !status ? "状态确认后才可操作归档" : status?.pending ? "请等待当前任务完成；中断后可从此处继续" : "入库完成后，在这里将待整理照片归入正式目录，并清理对应源副本"}</span></div>
-    <button className={`toolbar-button ${filed ? "" : "primary"}`} disabled={blocked || busy || !status || Boolean(filed)} onClick={() => void preview()}>
-      {filed ? "待整理目录外" : status?.pending ? "继续归档" : "完成归档"}
-    </button>
+    <div className="album-archive-copy"><strong>{filed ? "当前无需归档" : !status ? (statusError ? "归档状态读取失败" : "正在读取归档状态…") : status?.pending ? "归档尚未完成" : "下一步：完成归档"}</strong><span>{filed ? "可以直接选片和打星" : !status ? "状态确认后才可操作归档" : status?.pending ? "请等待当前任务完成；中断后可从此处继续" : "入库完成后，在这里将待整理照片归入正式目录，并清理对应源副本"}</span></div>
+    {!filed && <button className="toolbar-button primary" disabled={blocked || busy || !status} onClick={() => void preview()}>
+      {status?.pending ? "继续归档" : "完成归档"}
+    </button>}
     {statusError && <p role="alert">{statusError}<button onClick={() => setStatusRetry((value) => value + 1)}>重试归档状态</button></p>}
     {open && <ModalShell title="完成归档" close={() => { if (!busy) setOpen(false); }} wide>
       <div className="editor-form">

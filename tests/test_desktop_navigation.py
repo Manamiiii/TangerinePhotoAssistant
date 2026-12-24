@@ -2,10 +2,35 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tangerine_photo_assistant.desktop_navigation import NavigationPolicy, external_url, local_url
+from tangerine_photo_assistant.desktop_navigation import (
+    DesktopFullscreen,
+    NavigationPolicy,
+    external_url,
+    local_url,
+)
 
 
 class NavigationTests(unittest.TestCase):
+    def test_fullscreen_tracks_webview_and_restores_maximized_window(self):
+        class Menu:
+            Visible = True
+
+        menu = Menu()
+        forms = SimpleNamespace(MenuStrip=Menu, FormWindowState=SimpleNamespace(Normal="normal"),
+                                FormBorderStyle=SimpleNamespace(**{"None": "none"}),
+                                Screen=SimpleNamespace(FromControl=lambda form: SimpleNamespace(Bounds="screen")))
+        form = SimpleNamespace(IsDisposed=False, WindowState="max", RestoreBounds="original",
+                               Controls=[menu], FormBorderStyle="sizable", Bounds="maximized")
+        bridge = DesktopFullscreen(form, forms)
+        core = SimpleNamespace(ContainsFullScreenElement=True)
+        bridge.changed(core, None)
+        bridge.changed(core, None)
+        self.assertEqual((form.Bounds, form.FormBorderStyle, menu.Visible), ("screen", "none", False))
+        core.ContainsFullScreenElement = False
+        bridge.changed(core, None)
+        self.assertEqual((form.WindowState, form.Bounds, form.FormBorderStyle, menu.Visible),
+                         ("max", "original", "sizable", True))
+
     def test_origin_is_exact_and_schemes_cannot_escape(self):
         origin = 'http://127.0.0.1:18765'
         self.assertTrue(local_url(origin + '/api/library/captures', origin))

@@ -78,7 +78,7 @@ export function EquipmentView({ equipment, changeOwnership, saveItem, deleteItem
                 {actions("camera", item)}
               </article>
             ))}
-            {!visibleCameras.length && <div className="empty-state">当前条件下没有机身。</div>}
+            {!visibleCameras.length && <div className="empty-state">{equipment ? "当前条件下没有机身。" : "正在读取机身…" }</div>}
           </div>
       </section>
       <section className="equipment-layout equipment-main-layout">
@@ -96,7 +96,7 @@ export function EquipmentView({ equipment, changeOwnership, saveItem, deleteItem
               <div><strong>{item.display_name ?? item.model}</strong><span>{categoryLabels[item.category ?? ""] ?? "镜头"}{item.filter_thread_mm ? ` · ${item.filter_thread_mm}mm` : ""}{item.capture_count ? ` · ${numberFormat.format(item.capture_count)} 个拍摄单元` : ""}{item.source === "catalog" ? " · 官方目录" : item.status === "detected" ? " · EXIF 发现" : ""}{item.notes ? ` · ${item.notes}` : ""}</span>{imageCredit(item)}</div>
               {actions("lens", item)}
             </article>)}
-            {!visibleLenses.length && <div className="empty-state">当前条件下没有镜头。</div>}
+            {!visibleLenses.length && <div className="empty-state">{equipment ? "当前条件下没有镜头。" : "正在读取镜头…" }</div>}
           </div>
           <div className="equipment-source equipment-panel-source"><span>官方目录核对 {equipment?.catalog.checked_at ?? "—"}</span>{equipment?.catalog.source_url && <a href={equipment.catalog.source_url} target="_blank" rel="noreferrer">查看富士官方页面 ↗</a>}</div>
         </section>

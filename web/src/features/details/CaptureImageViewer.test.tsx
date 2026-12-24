@@ -74,3 +74,23 @@ it("remembers fast mode, permits one-off native viewing and leaves the preview o
   await tick();
   expect(readOriginalJpeg).toHaveBeenCalledTimes(2);
 });
+
+it("keeps the current full JPEG when leaving immersive and lets stars change without reloading", async () => {
+  const rate = vi.fn();
+  const view = (immersive: boolean) => <CaptureImageViewer originalId={4} url="/thumb/4" name="sample"
+    paired immersive={immersive} controls={null} rating={2} rate={rate} />;
+  await act(() => root.render(view(true)));
+  await tick();
+  const photo = host.querySelector(".viewer-original");
+  expect(photo).toBeTruthy();
+  await act(() => host.querySelector<HTMLButtonElement>('.viewer-rating button[aria-label="4 星"]')!.click());
+  expect(rate).toHaveBeenCalledWith(4);
+  await act(() => root.render(view(false)));
+  expect(host.querySelector(".viewer-original")).toBe(photo);
+  await act(() => root.render(view(true)));
+  await tick();
+  expect(readOriginalJpeg).toHaveBeenCalledTimes(1);
+  await click("快速预览");
+  expect(host.textContent).not.toContain("100%");
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:jpg");
+});

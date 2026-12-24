@@ -8,23 +8,29 @@ from ..database import connect_readonly
 
 
 def query_albums(
-    database_path: Path, limit: int, offset: int, pending_album_id: int | None = None
+    database_path: Path, limit: int, offset: int, pending_album_id: int | None = None,
+    collection_id: int | None = None,
 ) -> dict[str, Any]:
     connection = connect_readonly(database_path)
     try:
-        total = connection.execute(
-            "SELECT COUNT(*) FROM events WHERE status != 'archived'"
-        ).fetchone()[0]
+        scope = "e.status != 'archived'"
+        params = ()
+        if collection_id is not None:
+            scope += " AND e.id IN (SELECT event_id FROM album_collection_members WHERE collection_id=?)"
+            params = (collection_id,)
+        total = connection.execute(f"SELECT COUNT(*) FROM events e WHERE {scope}", params).fetchone()[0]
+        # file_id is NOT NULL. Build a membership list once instead of scanning
+        # the capture-first primary key for every file of every album.
         rows = connection.execute(
-            """
+            f"""
             SELECT
                 e.id, e.proposed_name, e.category, e.date_label, e.start_at, e.end_at,
                 e.capture_count, e.status, e.confidence, e.reason_json,
                 (SELECT COUNT(*) FROM album_files af WHERE af.event_id=e.id
-                 AND NOT EXISTS(SELECT 1 FROM capture_files cf WHERE cf.file_id=af.file_id)) AS attachment_count,
+                 AND af.file_id NOT IN (SELECT file_id FROM capture_files)) AS attachment_count,
                 (SELECT COUNT(*) FROM album_files af JOIN files f ON f.id=af.file_id
                  WHERE af.event_id=e.id AND REPLACE(f.relative_path,char(92),'/') LIKE '待整理/%'
-                 AND NOT EXISTS(SELECT 1 FROM capture_files cf WHERE cf.file_id=af.file_id)) AS inbox_attachment_count,
+                 AND af.file_id NOT IN (SELECT file_id FROM capture_files)) AS inbox_attachment_count,
                 COUNT(DISTINCT es.parent_relative) AS source_count,
                 COUNT(DISTINCT b.id) AS burst_count,
                 COALESCE(MAX(b.capture_count), 0) AS largest_burst,
@@ -37,12 +43,12 @@ def query_albums(
             FROM events e
             LEFT JOIN event_sources es ON es.event_id = e.id
             LEFT JOIN bursts b ON b.event_id = e.id
-            WHERE e.status != 'archived'
+            WHERE {scope}
             GROUP BY e.id
             ORDER BY e.start_at IS NULL, e.start_at DESC, e.id DESC
             LIMIT ? OFFSET ?
             """,
-            (limit, offset),
+            (*params, limit, offset),
         ).fetchall()
         items: list[dict[str, Any]] = []
         for row in rows:
