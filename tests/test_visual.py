@@ -19,7 +19,7 @@ from tangerine_photo_assistant.queries.similarity import (
 )
 from tangerine_photo_assistant.settings import Settings
 from tangerine_photo_assistant.similarity_batch import low_risk_preview
-from tangerine_photo_assistant.structure import plan_bursts, rebuild_structure
+from tangerine_photo_assistant.structure import consecutive_stems, plan_bursts, rebuild_structure
 from tangerine_photo_assistant.visual import (
     analyze_visuals,
     build_visual_fingerprints,
@@ -111,6 +111,14 @@ class VisualAnalysisTests(unittest.TestCase):
         update_offsets(db, album, [ClockChange(model="B", seconds=0, previous=505)])
         self.assertEqual(order()[0], "B070")
         self.assertEqual(plan_bursts(db, 3.0), [])
+
+    def test_timeline_prefix_preserves_camera_counter_and_rollover(self):
+        self.assertTrue(consecutive_stems("00012_DSCF5040", "00014_DSCF5041"))
+        self.assertTrue(consecutive_stems("00015_DSC_9999", "00016_DSC_0001"))
+        self.assertFalse(consecutive_stems("00012_DSCF5040", "00013_DSCF5042"))
+        self.assertFalse(consecutive_stems("00012_DSCF5040", "00013_DSC_5041"))
+        self.assertFalse(consecutive_stems("00012_DSCF5040", "DSCF5041"))
+        self.assertFalse(consecutive_stems("00012_trip5040", "00013_trip5041"))
 
     def test_full_visual_refresh_joins_existing_camera_sequences_and_preserves_edits(self):
         settings, db = self._catalog([

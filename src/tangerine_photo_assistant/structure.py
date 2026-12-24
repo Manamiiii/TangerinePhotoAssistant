@@ -21,6 +21,7 @@ DATE_COMPONENT = re.compile(
     r"(?:-(?P<end_year>\d{4})[.-](?P<end_month>\d{1,2})[.-](?P<end_day>\d{1,2}))?"
     r"[._-]?(?P<title>.*)$"
 )
+TIMELINE_STEM = re.compile(r"[0-9]{5}_DSC[F_][0-9]{4}", re.IGNORECASE)
 TRAILING_NUMBER = re.compile(r"(\d+)$")
 
 
@@ -404,6 +405,10 @@ def _can_join_burst(
 
 
 def consecutive_stems(previous: str, current: str) -> bool:
+    # A five-digit timeline index belongs to the combined timeline, not the camera.
+    # Only strip it for two matching, known camera naming patterns.
+    if TIMELINE_STEM.fullmatch(previous) and TIMELINE_STEM.fullmatch(current):
+        previous, current = previous[6:], current[6:]
     previous_sequence = _stem_sequence(previous)
     current_sequence = _stem_sequence(current)
     if previous_sequence is None or current_sequence is None:
