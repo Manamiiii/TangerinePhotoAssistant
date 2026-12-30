@@ -123,7 +123,7 @@ from .quality import (
 )
 from .queries.analysis import query_analysis_overview
 from .queries.details import query_capture_detail
-from .queries.library import query_library_captures, query_library_filters
+from .queries.library import album_selection_index, query_library_captures, query_library_filters
 from .queries.overview import query_inbox, query_overview
 from .queries.quality import query_quality
 from .queries.selection import query_selected_captures
@@ -1455,6 +1455,7 @@ def _query_library_captures(
     search: str | None = None,
     sort: str = "newest",
     collapse_groups: bool = False,
+    locate_id: int | None = None,
 ) -> dict[str, Any]:
     return query_library_captures(
         settings.database_path,
@@ -1483,6 +1484,7 @@ def _query_library_captures(
         search=search,
         sort=sort,
         collapse_groups=collapse_groups,
+        locate_id=locate_id,
     )
 
 
@@ -2091,6 +2093,13 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @app.get("/api/albums/{album_id}/selection-index")
+    def selection_index(album_id: int):
+        try:
+            return album_selection_index(settings.database_path, album_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
     @app.get("/api/library/captures")
     def library_captures(
         limit: int = Query(default=60, ge=1, le=200),
@@ -2119,6 +2128,7 @@ def create_app(
         search: str | None = Query(default=None, max_length=120),
         sort: Literal["newest", "oldest", "name", "rating"] = "newest",
         collapse_groups: bool = False,
+        locate_id: int | None = Query(default=None, ge=1, le=9223372036854775807),
     ) -> dict[str, Any]:
         try:
             page = _query_library_captures(
@@ -2132,6 +2142,7 @@ def create_app(
                 model_problem=model_problem,
                 review_condition=review_condition,
                 search=search, sort=sort, collapse_groups=collapse_groups,
+                locate_id=locate_id,
                 unassigned_only=unassigned,
                 paired_only=paired_only,
             )

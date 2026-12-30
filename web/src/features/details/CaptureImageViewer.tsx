@@ -5,7 +5,7 @@ import { changeZoom, fittedTransform, imageIsReady, previewUrl } from "./viewerS
 
 // The owner keys this component by photo identity. A cached onLoad must never be
 // followed by an effect that resets loading=true for the same, already-ready img.
-function PreviewImage({ url, alt, style }: { url: string; alt: string; style: CSSProperties }) {
+function PreviewImage({ url, alt, style, onReady }: { url: string; alt: string; style: CSSProperties; onReady: () => void }) {
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const src = previewUrl(url, attempt);
@@ -20,6 +20,7 @@ function PreviewImage({ url, alt, style }: { url: string; alt: string; style: CS
     }, 180);
     return () => window.clearTimeout(timer);
   }, [attempt, status]);
+  useEffect(() => { if (status === "ready") onReady(); }, [status, onReady]);
   const failed = status === "error" && attempt >= 2;
   return <>
     {status !== "ready" && <span className="detail-image-loading" role={failed ? "alert" : "status"}>
@@ -36,8 +37,9 @@ function initialMode() {
   try { return localStorage.getItem(modeKey) !== "fast"; } catch { return true; }
 }
 
-export function CaptureImageViewer({ url, name, immersive, paired, controls, rawLabel, originalId, rating, rate, editing, previewRef }: {
+export function CaptureImageViewer({ url, name, onViewed, progressLabel, immersive, paired, controls, rawLabel, originalId, rating, rate, editing, previewRef }: {
   url: string; name: string; immersive: boolean; paired: boolean;
+  onViewed?: () => void; progressLabel?: string;
   originalId?: number;
   rating?: number | null; rate?: (stars: number | null) => void; editing?: boolean;
   previewRef?: (node: HTMLDivElement | null) => void;
@@ -56,6 +58,14 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
   const [pixelZoom, setPixelZoom] = useState(1);
   const loadFull = originalId != null && (requested || (high && (immersive || !!fullUrl)));
   const ready = loadFull && !!nativeSize && !!fullUrl && !failed;
+  // A thumbnail prefetch or a failed request must not advance the bookmark.
+  const reported = useRef(false);
+  const reportViewed = useCallback(() => {
+    if (reported.current || !onViewed) return;
+    reported.current = true;
+    onViewed();
+  }, [onViewed]);
+  useEffect(() => { if (ready) reportViewed(); }, [ready, reportViewed]);
   const atNative = ready && native;
   const displayedZoom = atNative ? pixelZoom : transform.zoom;
 
@@ -149,7 +159,7 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
       setTransform((value) => ({ ...value, x: current.x + event.clientX - current.startX, y: current.y + event.clientY - current.startY }));
     }}
     onPointerUp={releaseDrag} onPointerCancel={releaseDrag} onLostPointerCapture={() => { drag.current = null; }}>
-    <PreviewImage key={url} url={url} alt={`${name} 大图预览`} style={{ ...style, visibility: ready ? "hidden" : "visible" }} />
+    <PreviewImage onReady={reportViewed} key={url} url={url} alt={`${name} 大图预览`} style={{ ...style, visibility: ready ? "hidden" : "visible" }} />
     {loadFull && fullUrl && <img className="viewer-original" draggable={false} src={fullUrl} alt={`${name} 原图`}
       style={{ ...style, visibility: ready ? "visible" : "hidden" }}
       onLoad={e => setNativeSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
@@ -157,6 +167,7 @@ export function CaptureImageViewer({ url, name, immersive, paired, controls, raw
     <div ref={previewRef} className="detail-preview-host" />
     {(paired || rawLabel) && <span className="raw-badge">{rawLabel ?? "JPG + RAW"}</span>}
     {immersive && rate && <div className="viewer-rating" role="group" aria-label="快速打星">
+      {progressLabel && <span className="viewer-progress">{progressLabel}</span>}
       {[1,2,3,4,5].map(n => <button key={n} aria-label={n + " 星"} aria-pressed={rating === n}
         className={(rating ?? 0) >= n ? "filled" : ""} onClick={() => rate(rating === n ? null : n)}>★</button>)}
     </div>}

@@ -69,6 +69,33 @@ def settings_for(root: Path) -> Settings:
 
 
 class WebAppQueryTests(unittest.TestCase):
+    def test_album_resume_index_and_position_are_read_only_and_scoped(self):
+        from tangerine_photo_assistant.albums import create_album
+
+        with TemporaryDirectory() as directory:
+            settings = settings_for(Path(directory))
+            config = Path(directory) / "config.toml"
+            write_safe_config(config, settings.originals, settings.workspace, settings.cache_root)
+            for i in range(5):
+                (settings.originals / f"sample{i}.jpg").write_bytes(b"jpeg")
+            with closing(connect(settings.database_path)) as db:
+                scan_library(db, settings)
+                rebuild_captures(db)
+                album = create_album(db, "resume", "日常")["id"]
+                assign_captures_to_album(db, album, [1, 2, 3, 4])
+            with TestClient(create_app(config), base_url="http://localhost") as client:
+                info = client.get(f"/api/albums/{album}/selection-index").json()
+                self.assertEqual(info["ids"], [1, 2, 3, 4])
+                self.assertNotIn(str(settings.database_path), str(info))
+                self.assertEqual(client.get("/api/albums/999/selection-index").status_code, 404)
+                url = f"/api/library/captures?album_id={album}&limit=2&sort=oldest"
+                page = client.get(url + "&locate_id=4").json()
+                self.assertEqual(page["offset"], 2)
+                self.assertEqual([item["id"] for item in page["items"]], [3, 4])
+                self.assertEqual(client.get(url + "&locate_id=5").json()["offset"], 0)
+                self.assertEqual(client.get(url + "&locate_id=0").status_code, 422)
+                self.assertEqual(client.get("/api/library/captures?locate_id=1").status_code, 422)
+
     def test_comparison_detail_orients_and_crops_real_pixels_without_metadata(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

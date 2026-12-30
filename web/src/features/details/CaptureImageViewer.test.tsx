@@ -36,6 +36,20 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+it("only records the new photo after an image loads, once across preview and original", async () => {
+  const viewed = vi.fn();
+  const show = (id: number) => act(() => root.render(<CaptureImageViewer key={id}
+    onViewed={() => viewed(id)} originalId={id} url={"/preview/" + id} name="test" paired immersive controls={null} />));
+  await show(1);
+  await act(() => { host.querySelector("img")!.dispatchEvent(new Event("error")); });
+  await show(2);
+  expect(viewed).not.toHaveBeenCalled();
+  await act(() => { host.querySelector("img")!.dispatchEvent(new Event("load")); });
+  await tick();
+  await act(() => { host.querySelector(".viewer-original")!.dispatchEvent(new Event("load")); });
+  expect(viewed.mock.calls).toEqual([[2]]);
+});
+
 it("skips fast flips, swaps only after decoding, and releases the original on navigation", async () => {
   await render(1);
   await render(2);

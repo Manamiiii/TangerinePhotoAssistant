@@ -10,6 +10,7 @@ import { libraryThumbnailUrl } from "./thumbnail";
 import { LibraryThumbnail } from "./LibraryThumbnail";
 import { useLibraryPrefetch } from "./useLibraryPrefetch";
 import { getJson } from "../../api";
+import { defaultLibraryQuery } from "../../navigationState";
 import { ModalShell } from "../../components/ModalShell";
 import { AlbumWorkspaceHeader, CollectionScopeTabs, Pagination, type AlbumWorkspaceCounts } from "../../components/Navigation";
 import { completedAlbumToOpen, isFilingTask, TaskCard, type Task } from "../../components/TaskCard";
@@ -481,7 +482,8 @@ function PhotoLibraryView({ library, pageState, filters, query, updateQuery, ope
   </>;
 }
 
-export function LibraryView({ collectionFilter = null, selectCollection, openImport, overview, library, pageState, albums, filters, equipment, query, updateQuery, requestedSection, changeSection, task, acceptTask, startScan, cancelTask, updateAlbum, createAlbum, createAlbumType, renameAlbumType, deleteAlbumType, assignToAlbum, batchTag, batchReview, openCapture, selectedGroup, openGroup, closeGroup, saveReview, editGrouping, saveGrouping, restoreGroupingRevision, exportPhotos, changePage, changePageSize, changeAlbumPage, changeAlbumPageSize, albumWorkspaceCounts, openAlbumBursts, openAlbumQuality, refreshLibrary }: {
+export function LibraryView({ albumProgress, collectionFilter = null, selectCollection, openImport, overview, library, pageState, albums, filters, equipment, query, updateQuery, requestedSection, changeSection, task, acceptTask, startScan, cancelTask, updateAlbum, createAlbum, createAlbumType, renameAlbumType, deleteAlbumType, assignToAlbum, batchTag, batchReview, openCapture, selectedGroup, openGroup, closeGroup, saveReview, editGrouping, saveGrouping, restoreGroupingRevision, exportPhotos, changePage, changePageSize, changeAlbumPage, changeAlbumPageSize, albumWorkspaceCounts, openAlbumBursts, openAlbumQuality, refreshLibrary }: {
+  albumProgress?: React.ReactNode;
   overview: Overview | null;
   pageState: LibraryPageState;
   library: LibraryCapturesResponse | null;
@@ -550,7 +552,8 @@ export function LibraryView({ collectionFilter = null, selectCollection, openImp
   const showAlbum = (albumId: number) => {
     if (!collectionId) listPosition.current = window.scrollY;
     window.scrollTo(0, 0);
-    updateQuery({ albumId: String(albumId), category: "", collapseGroups: true });
+    // A search in a previous album should not hide the new album's photos.
+    updateQuery({ ...defaultLibraryQuery, pageSize: query.pageSize, albumId: String(albumId), collapseGroups: true });
   };
   const leaveAlbum = () => {
     setSection("albums");
@@ -597,6 +600,7 @@ export function LibraryView({ collectionFilter = null, selectCollection, openImp
       </section>}
       {activeAlbumId || collectionId ? <>
         {activeAlbumId && <><AlbumWorkspaceHeader name={activeAlbum?.name ?? "相册照片"} category={activeAlbum?.category ?? "相册"} summary={`${numberFormat.format(activeAlbum?.capture_count ?? library?.count ?? 0)} 张照片`} counts={albumWorkspaceCounts} current="library" back={leaveAlbum} openPhotos={() => undefined} openBursts={() => openAlbumBursts(activeAlbumId)} openQuality={() => openAlbumQuality(activeAlbumId)} />
+        {albumProgress}
         <AlbumClocks key={`clock-${activeAlbumId}`} albumId={activeAlbumId} refresh={refreshLibrary} disabled={!task || task.status==="running" || task.status==="paused"} />
         <AlbumArchive key={activeAlbumId} albumId={activeAlbumId} task={task} onStarted={acceptTask} /><AlbumFiles key={`files-${activeAlbumId}`} albumId={activeAlbumId} task={task} /></>}
         <PhotoLibraryView library={library} pageState={pageState} filters={filters} query={query} updateQuery={updateQuery} openCapture={openCapture} openGroup={openGroup} editGrouping={editGrouping} exportPhotos={exportPhotos} assignToAlbum={assignToAlbum} batchTag={batchTag} batchReview={batchReview} changePage={changePage} changePageSize={changePageSize} albumContext refreshLibrary={refreshLibrary} />

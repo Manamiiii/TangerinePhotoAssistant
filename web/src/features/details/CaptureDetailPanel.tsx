@@ -198,7 +198,9 @@ function formatMetadataText(value: unknown): string {
   return translated ?? value;
 }
 
-export function CaptureDetailPanel({ detail, mode, initialImmersive = false, openWorkbench, close, saveAiReview, saveReview, saveTags, saveEditRecipe, restoreEditRecipe, navigate, navigating = false, hasPrev, hasNext }: {
+export function CaptureDetailPanel({ detail, onViewed, progressLabel, mode, initialImmersive = false, openWorkbench, close, saveAiReview, saveReview, saveTags, saveEditRecipe, restoreEditRecipe, navigate, navigating = false, hasPrev, hasNext }: {
+  onViewed?: () => void;
+  progressLabel?: string;
   openWorkbench?: () => void;
   detail: CaptureDetail;
   mode: DetailMode;
@@ -356,6 +358,7 @@ export function CaptureDetailPanel({ detail, mode, initialImmersive = false, ope
       <section className={`detail-panel ${showImmersiveInfo ? "show-immersive-info" : ""}`} onClick={(event) => event.stopPropagation()}>
         <button className="detail-close" onClick={close} aria-label="关闭详情">×</button>
         <CaptureImageViewer key={rendered?.url ?? detail.id} url={rendered?.url ?? detail.thumbnail_url} name={detail.stem} immersive={immersive}
+          onViewed={!rendered && hasJpeg ? onViewed : undefined} progressLabel={progressLabel}
           originalId={!rendered && hasJpeg ? detail.id : undefined}
           previewRef={setPreviewHost} rating={detail.user_rating} rate={user_rating => review({ user_rating })} editing={tool === "jpg"}
           paired={rawCount > 0 && detail.files.some(file => file.role === "jpeg")} rawLabel={rendered?.label} controls={<>

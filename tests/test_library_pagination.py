@@ -5,10 +5,46 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tangerine_photo_assistant.large_library_benchmark import generate_synthetic_catalog
-from tangerine_photo_assistant.queries.library import query_library_captures
+from tangerine_photo_assistant.queries.library import album_selection_index, query_library_captures
 
 
 class LibraryPaginationTests(unittest.TestCase):
+    def test_resume_finds_exact_page_even_for_hidden_group_members(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "catalog.sqlite3"
+            generate_synthetic_catalog(path, 150)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE event_captures SET event_id=1 WHERE capture_id IN (1,2,3)")
+            index = album_selection_index(path, 1)
+            self.assertEqual(len(index["ids"]), 33)
+            self.assertNotEqual(index["scope"], album_selection_index(path, 2)["scope"])
+            for sort in ("oldest", "name", "newest", "rating"):
+                for folded in (True, False):
+                    query = {"album_id": 1, "sort": sort, "collapse_groups": folded, "search": "IMG"}
+                    all_rows = query_library_captures(path, 100, 0, **query)["items"]
+                    for wanted in (1, 2, 3, 145):
+                        rank = next(i for i, row in enumerate(all_rows) if wanted in row["selection_capture_ids"])
+                        start = rank // 4 * 4
+                        page = query_library_captures(path, 4, 500, locate_id=wanted, **query)
+                        self.assertEqual(page["offset"], start)
+                        self.assertEqual(page["items"], all_rows[start:start+4])
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE events SET proposed_name='renamed' WHERE id=1")
+                db.execute("DELETE FROM event_captures WHERE capture_id=1")
+            updated = album_selection_index(path, 1)
+            self.assertEqual(index["scope"], updated["scope"])
+            self.assertNotIn(1, updated["ids"])
+            page = query_library_captures(path, 5, 500, album_id=1, locate_id=1)
+            self.assertEqual(page["offset"], 30)
+            self.assertEqual(len(page["items"]), 2)
+            self.assertEqual(query_library_captures(
+                path, 5, 500, album_id=1, locate_id=2, search="no such photo"
+            )["offset"], 0)
+            with self.assertRaises(ValueError):
+                query_library_captures(path, 5, 0, locate_id=2)
+            with self.assertRaises(ValueError):
+                album_selection_index(path, 999)
+
     def test_equal_rating_and_time_have_stable_id_order(self):
         with TemporaryDirectory() as temporary:
             database = Path(temporary) / "catalog.sqlite3"

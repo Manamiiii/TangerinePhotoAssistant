@@ -1,13 +1,35 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from ..camera_clock import offsets, shifted
 from ..database import connect_readonly
 from ..insights import review_condition_sql
+
+
+def album_selection_index(database_path: Path, album_id: int) -> dict[str, Any]:
+    """One lightweight membership snapshot per album visit, independent of filters."""
+    with closing(connect_readonly(database_path)) as db:
+        db.execute("BEGIN")
+        album = db.execute(
+            "SELECT event_key, created_at FROM events WHERE id=? AND status!='archived'", (album_id,)
+        ).fetchone()
+        if not album:
+            raise ValueError("相册不存在或已归档移除")
+        identity = json.dumps([str(database_path.resolve()), album_id, *album])
+        ids = db.execute(
+            """SELECT ec.capture_id FROM event_captures ec WHERE ec.event_id=?
+               AND EXISTS (SELECT 1 FROM capture_files cf JOIN files f ON f.id=cf.file_id
+                           WHERE cf.capture_id=ec.capture_id AND cf.role='jpeg' AND f.present=1)
+               ORDER BY ec.capture_id""", (album_id,)
+        )
+        return {"scope": hashlib.sha256(identity.encode()).hexdigest(),
+                "ids": [row[0] for row in ids]}
 
 
 def query_library_captures(
@@ -38,12 +60,18 @@ def query_library_captures(
     search: str | None = None,
     sort: str = "newest",
     collapse_groups: bool = False,
+    locate_id: int | None = None,
     trace: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     connection = connect_readonly(database_path)
     try:
         if trace is not None:
             connection.set_trace_callback(trace)
+        if locate_id is not None:
+            if not album_id or collection_id or unassigned_only or capture_id:
+                raise ValueError("请在单个相册中继续选片")
+            # Position and page must reflect the same ratings, filters and membership.
+            connection.execute("BEGIN")
         conditions = [
             "f.present = 1",
             "cf.file_id = (SELECT MIN(cf2.file_id) FROM capture_files cf2 JOIN files f2 ON f2.id = cf2.file_id WHERE cf2.capture_id = c.id AND cf2.role = 'jpeg' AND f2.present = 1)",
@@ -232,7 +260,7 @@ def query_library_captures(
                 "rating": "user_rating IS NULL, user_rating DESC, captured_at DESC, id DESC",
             }.get(sort, "captured_at IS NULL, captured_at DESC, id DESC")
             outer_ordering = outer_ordering.replace("captured_at", "sort_time")
-            collapsed_sql = f"""
+            folded = f"""
                 WITH matched AS ({select_sql}),
                 summaries AS (
                     SELECT COALESCE(similarity_group_id, -id) AS item_key,
@@ -255,6 +283,8 @@ def query_library_captures(
                            ) AS representative_rank
                     FROM matched
                 )
+            """
+            collapsed_sql = folded + f"""
                 SELECT ranked.*, summaries.member_count,
                        summaries.folded_size_bytes,
                        summaries.selection_capture_ids
@@ -264,6 +294,24 @@ def query_library_captures(
                 ORDER BY {outer_ordering}
                 LIMIT ? OFFSET ?
             """
+        if locate_id is not None:
+            # Locate the group, even when another member has become its cover.
+            # Only the requested page is hydrated for an unfolded album.
+            positions = (
+                folded + f"""
+                    SELECT item_key=(SELECT item_key FROM ranked WHERE id=?) AS found,
+                           ROW_NUMBER() OVER (ORDER BY {outer_ordering}) - 1 AS pos
+                    FROM ranked WHERE representative_rank=1"""
+                if collapse_groups else
+                f"""SELECT c.id=? AS found, ROW_NUMBER() OVER (ORDER BY {ordering}) - 1 AS pos
+                    {from_sql} WHERE {where_sql} GROUP BY c.id"""
+            )
+            args = (*parameters, locate_id) if collapse_groups else (locate_id, *parameters)
+            pos, last = connection.execute(
+                f"SELECT MAX(CASE WHEN found THEN pos END), MAX(pos) FROM ({positions})", args
+            ).fetchone()
+            offset = (pos if pos is not None else min(offset, last or 0)) // limit * limit
+        if collapse_groups:
             rows = connection.execute(
                 collapsed_sql, (*parameters, limit, offset)
             ).fetchall()

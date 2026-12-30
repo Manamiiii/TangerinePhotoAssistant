@@ -27,6 +27,7 @@ import type { Overview } from "./features/overview/types";
 import type { EventsResponse, LibraryCapturesResponse, LibraryFilters, LibraryQuery, LibrarySection, PhotoExportOptions, PhotoExportResult } from "./features/library/types";
 import { createAlbumActions } from "./features/library/albumActions";
 import { LibraryView } from "./features/library/LibraryView";
+import { AlbumProgress, loadBookmark, useAlbumProgress, type Bookmark } from "./features/library/AlbumProgress";
 import { HomeView } from "./features/home/HomeView";
 import { formatDate } from "./formatters";
 import { navigationHash, readNavigationState, type AppView } from "./navigationState";
@@ -96,6 +97,7 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const libraryRequestGuard = useRef(createLatestRequestGuard());
+  const resumedPage = useRef<{ query: LibraryQuery; offset: number } | null>(null);
   const albumRequestGuard = useRef(createLatestRequestGuard());
   const qualityRequestGuard = useRef(createLatestRequestGuard());
   const similarityRequestGuard = useRef(createLatestRequestGuard());
@@ -147,6 +149,14 @@ function App() {
   const invalidate = useCallback((mutation: ResourceMutation) => {
     setResourceRevisions((current) => invalidateResources(current, mutation));
   }, []);
+  const progressAlbum = view === "library" && /^[1-9]\d*$/.test(libraryQuery.albumId) ? libraryQuery.albumId : "";
+  const selection = useAlbumProgress(progressAlbum, workspaceRevision);
+  const [resuming, setResuming] = useState(false);
+  const resumeRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setResuming(false);
+    return () => { resumeRequest.current?.abort(); };
+  }, [detailSourceKey, libraryOffset, selectedGroup?.id]);
   const libraryEnabled = visible.has("library");
   const albumsEnabled = visible.has("albums");
   const qualityEnabled = visible.has("quality");
@@ -246,7 +256,11 @@ function App() {
   const { task, acceptTask, syncTask } = useTaskMonitor(refreshAfterTask, reportReadError);
 
   useEffect(() => {
+    const restored = resumedPage.current;
+    resumedPage.current = null;
     if (!libraryEnabled) { setLibraryCaptures(null); setLibraryLoading(true); return; }
+    // Resume already loaded this exact page, including its current folded covers.
+    if (restored?.query === libraryQuery && restored.offset === libraryOffset) return;
     const controller = new AbortController();
     const requestToken = libraryRequestGuard.current.begin();
     setLibraryLoading(true);
@@ -795,6 +809,52 @@ function App() {
     setView("library");
   };
 
+  const resumeAlbum = async (mark: Bookmark) => {
+    if (mark.query.albumId !== progressAlbum || resuming || !confirmLeave()) return;
+    const sequence = ++captureRequestSequence.current;
+    detailRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = resumeRequest.current = controller;
+    const current = () => !controller.signal.aborted && sequence === captureRequestSequence.current;
+    setResuming(true);
+    try {
+      await reviewQueues.current.get(mark.id);
+      if (!current()) return;
+      const { page, context, detail } = await loadBookmark(mark, controller.signal);
+      if (!current()) return;
+      libraryRequestGuard.current.invalidate();
+      if (libraryQuery !== mark.query || libraryOffset !== page.offset) {
+        resumedPage.current = { query: mark.query, offset: page.offset };
+      }
+      setLibraryQuery(mark.query);
+      setLibraryOffset(page.offset);
+      setLibraryCaptures(page);
+      setLibraryLoadError(null);
+      setLibraryLoading(false);
+      if (!detail) {
+        pushToast("error", page.count
+          ? "上次的照片已移出或不再符合筛选，已返回上次浏览的附近页。"
+          : "上次的筛选已无匹配照片，可清除筛选后继续。");
+        return;
+      }
+      setDetailReturnCaptureId(null);
+      setCaptureDetail(detail);
+      setUrlCaptureId(detail.id);
+      setDetailMode("browse");
+      setDetailInitialImmersive(true);
+      setDetailNavigationScope("library");
+      setDetailReturnsToLibrary(true);
+      setDetailContext(context);
+    } catch (reason) {
+      if (current()) pushToast("error", "无法继续选片，已保留进度。" + (reason as Error).message);
+    } finally {
+      if (resumeRequest.current === controller) {
+        resumeRequest.current = null;
+        setResuming(false);
+      }
+    }
+  };
+
   const openCapture = async (captureId: number, context?: number[], mode?: DetailMode, options: DetailOpenOptions = {}) => {
     const requestSequence = ++captureRequestSequence.current;
     detailRequest.current?.abort();
@@ -856,7 +916,10 @@ function App() {
     detailRequest.current?.abort();
     detailNavigationPending.current = null;
     setDetailNavigating(false);
-    if (detailReturnsToLibrary && captureDetail) setDetailReturnCaptureId(captureDetail.id);
+    if (detailReturnsToLibrary && captureDetail) {
+      const cover = libraryCaptures?.items.find(item => item.selection_capture_ids.includes(captureDetail.id));
+      setDetailReturnCaptureId(cover?.id ?? captureDetail.id);
+    }
     setCaptureDetail(null);
     setUrlCaptureId(null);
     setDetailContext([]);
@@ -1159,6 +1222,8 @@ function App() {
         {view === "home" && <HomeView openImport={() => setView("imports")} readErrors={readErrors} overview={overview} statistics={statistics} archive={archive} activeBaseline={activeLibraryBaseline} library={homePhotos} filters={libraryFilters} similarity={similaritySummary} task={task} capabilities={capabilities} firstRun={overview?.capture_total === 0 && !overview.latest_scan} openPhotos={() => { setLibraryLandingSection("photos"); setView("library"); }} openSetup={() => setView("settings")} openAlbums={() => { setLibraryLandingSection("albums"); setView("library"); }} openAlbum={(albumId) => { setLibraryLandingSection("photos"); setLibraryOffset(0); setLibraryQuery((current) => ({ ...current, albumId: String(albumId), collapseGroups: true })); setView("library"); }} openBursts={() => setView("bursts")} openAnalysis={() => { setQualityWorkflowFilter("open"); setQualityFilter("problems"); setView("analysis"); }} openStatistics={() => setView("statistics")} continueLabel={({ imports: "导入新照片", library: "照片图库", bursts: "相似选片", analysis: "质量分析", statistics: "摄影统计", equipment: "设备管理", lightroom: "后期工作台", archive: "系统维护", settings: "应用设置", home: "首页概览" } as Record<View, string>)[lastWorkspaceView]} continueWork={() => setView(lastWorkspaceView)} openUnassigned={() => { setLibraryLandingSection("photos"); setLibraryOffset(0); setLibraryQuery((current) => ({ ...current, albumId: "__unassigned__", collapseGroups: false })); setView("library"); }} openMaintenance={() => setView("archive")} openCapture={openCapture} />}
         {view === "imports" && <Suspense fallback={<p role="status">正在载入导入页面…</p>}><ImportView filters={libraryFilters} task={task} acceptTask={acceptTask} openAlbum={(id) => { setLibraryLandingSection("photos"); setLibraryOffset(0); setLibraryQuery((current) => ({...current, albumId: String(id), collapseGroups: true})); setView("library"); }} /></Suspense>}
         {view === "library" && <LibraryView openImport={() => setView("imports")}
+          albumProgress={<AlbumProgress progress={selection.progress} error={selection.error}
+            retry={selection.retry} resume={resumeAlbum} busy={resuming} />}
           overview={overview} library={libraryCaptures} albums={events} filters={libraryFilters} equipment={equipment} query={libraryQuery}
           requestedSection={libraryLandingSection} changeSection={setLibraryLandingSection}
           pageState={{ offset: libraryOffset, loading: libraryLoading, error: libraryLoadError,
@@ -1192,6 +1257,11 @@ function App() {
             setShowDevelopment(enabled);
           }} />}
         {captureDetail && <CaptureDetailPanel detail={captureDetail}
+          onViewed={progressAlbum ? () => selection.viewed({
+            id: captureDetail.id, stem: captureDetail.stem, offset: libraryOffset, query: libraryQuery,
+          }) : undefined}
+          progressLabel={selection.error || (selection.progress && (selection.progress.warning ||
+            `已浏览 ${selection.progress.seen.size} / ${selection.progress.members.size}`)) || undefined}
           openWorkbench={showDevelopment && view !== "lightroom" ? () => {
             if (!closeCaptureDetail()) return;
             setDetailReturnCaptureId(null);
